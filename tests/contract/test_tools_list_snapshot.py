@@ -1,7 +1,8 @@
 """Lock the complete tools/list output.
 
-0.5.0 promises the tool surface of 0.4.x unchanged; any change to a tool name,
-parameter, schema, description or annotation shows up as a snapshot diff.
+Any change to a tool name, parameter, schema, description or annotation shows
+up as a snapshot diff. 0.6 T5 added ``list_models`` and made ``model_tier`` an
+enum generated from the model registry.
 Regenerate deliberately with ``UPDATE_SNAPSHOTS=1 uv run pytest tests/contract``.
 """
 
@@ -47,7 +48,9 @@ async def test_tools_list_is_sorted_by_name(app_server: FastMCP) -> None:
     raw = await _raw_tools_list(app_server, MODERN)
     names = [tool["name"] for tool in raw["tools"]]
     assert names == sorted(names)
-    assert names == ["generate_image", "maintenance", "show_output_stats", "upload_file"]
+    assert names == [
+        "generate_image", "list_models", "maintenance", "show_output_stats", "upload_file"
+    ]
 
 
 async def test_tools_list_is_stable_across_calls_and_eras(app_server: FastMCP) -> None:

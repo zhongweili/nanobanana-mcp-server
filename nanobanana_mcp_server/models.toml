@@ -1,0 +1,55 @@
+# Model registry shipped with nanobanana-mcp-server (design 7.2).
+#
+# Each tier is a candidate chain: generation uses the first candidate not marked
+# unavailable, and falls back to the next one when Gemini answers "model not
+# found" (design 7.3). Override order, highest first:
+#   1. NANOBANANA_NB2_MODEL / NANOBANANA_PRO_MODEL / NANOBANANA_FLASH_MODEL
+#      (the tier then has exactly that one ID, and no fallback)
+#   2. the file named by NANOBANANA_MODELS_FILE (same layout, merged per tier,
+#      may add tiers)
+#   3. this file
+#
+# `family` picks the request shape: "nb2" (resolution, thinking level, grounding),
+# "pro" (resolution, grounding) or "flash" (prompt only, 1024px).
+#
+# IDs and prices checked 2026-12-01 against Google's model and pricing pages
+# (ai.google.dev now redirects to aistudio.google.com/docs):
+#   https://aistudio.google.com/docs/models/gemini-3.1-flash-image
+#   https://aistudio.google.com/docs/models/gemini-3-pro-image
+#   https://aistudio.google.com/docs/models/gemini-2.5-flash-image
+#   https://aistudio.google.com/docs/pricing
+# Prices are USD per output image, Gemini Developer API paid tier, not batch.
+# The "-preview" IDs are no longer listed there; they stay as fallbacks for
+# endpoints or projects that still serve only the preview names.
+
+default_tier = "nb2"
+
+[tiers.nb2]
+display_name = "Nano Banana 2 (Gemini 3.1 Flash Image)"
+family = "nb2"
+candidates = ["gemini-3.1-flash-image", "gemini-3.1-flash-image-preview"]
+max_resolution = "4k"
+supports = { thinking = true, grounding = true, extreme_aspect = true }
+timeout_s = 60
+# $60 / 1M image tokens; 1K = 1120, 2K = 1680, 4K = 2520 tokens.
+price_usd = { "1k" = 0.067, "2k" = 0.101, "4k" = 0.151 }
+
+[tiers.pro]
+display_name = "Nano Banana Pro (Gemini 3 Pro Image)"
+family = "pro"
+candidates = ["gemini-3-pro-image", "gemini-3-pro-image-preview"]
+max_resolution = "4k"
+supports = { thinking = false, grounding = true, extreme_aspect = false }
+timeout_s = 90
+# $120 / 1M image tokens; 1K and 2K = 1120, 4K = 2000 tokens.
+price_usd = { "1k" = 0.134, "2k" = 0.134, "4k" = 0.24 }
+
+[tiers.flash]
+display_name = "Nano Banana (Gemini 2.5 Flash Image)"
+family = "flash"
+candidates = ["gemini-2.5-flash-image"]
+max_resolution = "1k"
+supports = { thinking = false, grounding = false, extreme_aspect = false }
+timeout_s = 60
+# $30 / 1M image tokens; up to 1024x1024 = 1290 tokens.
+price_usd = { "1k" = 0.039 }

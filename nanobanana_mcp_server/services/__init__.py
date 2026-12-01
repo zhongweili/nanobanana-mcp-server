@@ -4,8 +4,8 @@ There are no module-level service instances (design 4.1). ``build_services()``
 constructs an ``AppServices``; ``NanoBananaMCP`` runs ``AppServices.running()``
 as its FastMCP lifespan, which opens the handle store, runs the expiry purge as a
 background task (at start, then hourly), and on exit cancels the task and closes
-the SQLite connection. Tools and resources fetch the container with
-``services_from(ctx)``.
+the SQLite connection, waiting at most ``shutdown_timeout`` seconds for a purge
+in flight. Tools and resources fetch the container with ``services_from(ctx)``.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ import asyncio
 import contextlib
 from dataclasses import dataclass, field
 import logging
+import math
 import os
 from typing import TYPE_CHECKING, Any
 
@@ -28,6 +29,7 @@ from ..config.settings import (
 )
 from ..core.progress_tracker import ProgressTracker
 from ..engine import ImageEngine
+from ..models import ModelRegistry, TierSpec, load_registry
 from ..store import PURGE_INTERVAL_SECONDS, ImageStore, retention_days_from_env
 from .file_service import FileService
 from .files_api_service import FilesAPIService
@@ -43,6 +45,12 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 LIFESPAN_KEY = "services"
+SHUTDOWN_TIMEOUT_SECONDS = 5.0
+FAMILY_CONFIGS: dict[str, type[FlashImageConfig] | type[ProImageConfig]] = {
+    "flash": FlashImageConfig,
+    "pro": ProImageConfig,
+    "nb2": NanoBanana2Config,
+}
 
 
 @dataclass
@@ -63,6 +71,10 @@ class AppServices:
     store_opener: Callable[[], ImageStore] | None = None
     store: ImageStore | None = None
     purge_interval: float = PURGE_INTERVAL_SECONDS
+    # Lifespan exit waits this long for an in-flight purge before closing anyway.
+    shutdown_timeout: float = SHUTDOWN_TIMEOUT_SECONDS
+    # Model registry (design 7.2); None in tests that build the engine by hand.
+    registry: ModelRegistry | None = None
     _owns_store: bool = field(default=False, init=False, repr=False)
     _purge_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
 
@@ -115,6 +127,35 @@ class AppServices:
                     logger.warning(f"Image expiry purge failed: {e}")
             await asyncio.sleep(self.purge_interval)
 
+    def model_registry(self) -> ModelRegistry:
+        """The registry the engine routes with (loaded from the environment if none was given)."""
+        if self.registry is None:
+            self.registry = self.engine.registry or load_registry()
+        return self.registry
+
+    def prober(self) -> GeminiClient | None:
+        """A Gemini client for ``list_models(refresh=true)`` probes (same credentials for every tier)."""
+        registry = self.model_registry()
+        default = registry.tiers.get(registry.default_tier)
+        for key in (registry.default_tier, default.family if default else None):
+            client = self.engine.clients.get(key) if key else None
+            if client is not None:
+                return client
+        return next(iter(self.engine.clients.values()), None)
+
+    async def _stop_purge(self, task: asyncio.Task[None]) -> None:
+        """Cancel the purge task; wait at most ``shutdown_timeout`` for a purge in flight."""
+        task.cancel()
+        _done, pending = await asyncio.wait({task}, timeout=self.shutdown_timeout)
+        if pending:
+            logger.warning(
+                f"Image expiry purge still running after {self.shutdown_timeout:g}s; "
+                "closing the image store anyway"
+            )
+            task.cancel()  # stop waiting for the worker thread; it fails on the closed store
+        with contextlib.suppress(asyncio.CancelledError):
+            await task
+
     @contextlib.asynccontextmanager
     async def running(self) -> AsyncIterator[AppServices]:
         """Lifespan body: open the store, run the purge task; undo both on exit."""
@@ -125,10 +166,7 @@ class AppServices:
         finally:
             task, self._purge_task = self._purge_task, None
             if task is not None:
-                task.cancel()
-                # Returns only after an in-flight purge thread has finished.
-                with contextlib.suppress(asyncio.CancelledError):
-                    await task
+                await self._stop_purge(task)
             self.close_store()
 
 
@@ -154,21 +192,35 @@ def services_from(ctx: Any = None) -> AppServices:
     return services
 
 
+def model_config_for(spec: TierSpec) -> FlashImageConfig | ProImageConfig:
+    """Per-tier client config: the family's request shape, the registry's capabilities."""
+    cls = FAMILY_CONFIGS[spec.family]
+    kwargs: dict[str, Any] = {
+        "model_name": spec.candidates[0],
+        "request_timeout": max(1, math.ceil(spec.timeout_s)),
+        "supports_thinking": spec.supports["thinking"],
+        "supports_grounding": spec.supports["grounding"],
+    }
+    if issubclass(cls, ProImageConfig):
+        kwargs["supports_extreme_aspect_ratios"] = spec.supports["extreme_aspect"]
+    return cls(**kwargs)
+
+
 def build_services(
     server_config: ServerConfig,
     gemini_config: GeminiConfig | None = None,
     *,
     selection_config: ModelSelectionConfig | None = None,
+    registry: ModelRegistry | None = None,
 ) -> AppServices:
-    """Construct the services once (app factory). Opens nothing; the lifespan does."""
+    """Construct the services once (app factory). Opens nothing and calls no network."""
     gemini_config = gemini_config or GeminiConfig.from_env()
+    registry = registry or load_registry()
     out_dir = server_config.image_output_dir
     progress = ProgressTracker()
 
-    model_configs: dict[ModelTier, Any] = {
-        ModelTier.FLASH: FlashImageConfig.from_env(),
-        ModelTier.PRO: ProImageConfig.from_env(),
-        ModelTier.NB2: NanoBanana2Config.from_env(),
+    model_configs: dict[ModelTier | str, Any] = {
+        name: model_config_for(spec) for name, spec in registry.tiers.items()
     }
     clients = {tier: GeminiClient(server_config, cfg) for tier, cfg in model_configs.items()}
     engine = ImageEngine(
@@ -176,6 +228,7 @@ def build_services(
         output_dir=out_dir,
         progress=progress,
         max_concurrency=max(1, server_config.max_concurrent_requests),
+        registry=registry,
     )
 
     legacy_client = GeminiClient(server_config, gemini_config)
@@ -185,7 +238,10 @@ def build_services(
     return AppServices(
         server_config=server_config,
         engine=engine,
-        selector=ModelSelector(selection_config or ModelSelectionConfig.from_env(), model_configs),
+        selector=ModelSelector(
+            selection_config or ModelSelectionConfig.from_env(), model_configs, registry=registry
+        ),
+        registry=registry,
         progress=progress,
         file_service=FileService(legacy_client),
         files_api=files_api,

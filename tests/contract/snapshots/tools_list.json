@@ -106,6 +106,12 @@
           "model_tier": {
             "anyOf": [
               {
+                "enum": [
+                  "nb2",
+                  "pro",
+                  "flash",
+                  "auto"
+                ],
                 "type": "string"
               },
               {
@@ -113,7 +119,7 @@
               }
             ],
             "default": "auto",
-            "description": "Model tier: 'flash' (legacy, 1024px), 'nb2' (4K at Flash speed, default), 'pro' (max quality, 4K), or 'auto' (smart selection). Default: 'auto' - automatically selects nb2 or pro based on prompt."
+            "description": "Model tier: 'nb2' (4K at Flash speed, the default), 'pro' (complex compositions and heavy text rendering, 4K, about twice the price of nb2), 'flash' (legacy, 1024px), or any other tier configured in the model registry. 'auto' always means the configured default tier; it never upgrades to Pro on its own. See list_models for the model IDs, capabilities and prices behind each tier."
           },
           "n": {
             "default": 1,
@@ -200,7 +206,7 @@
               }
             ],
             "default": null,
-            "description": "Reasoning depth hint: 'low' (faster), 'high' (better quality). Applied to the 'nb2' model; 'high' also biases auto-selection toward Pro. Default: None (auto)."
+            "description": "Reasoning depth hint: 'low' (faster), 'high' (better quality). Applied to the 'nb2' model; it does not change the tier. Default: None (auto)."
           }
         },
         "required": [
@@ -210,6 +216,33 @@
       },
       "name": "generate_image",
       "title": "Generate or edit images (Multi-Model: Flash & Pro)"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "idempotentHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": true,
+        "title": "List model tiers and their status"
+      },
+      "description": "List the model tiers usable as generate_image's model_tier: each tier's\ncandidate model IDs with their availability, the ID the next call will\nuse, capabilities and price per image. 'auto' means default_tier.\ndiscovered_unmapped lists image models Gemini offers that no tier uses yet.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "refresh": {
+            "default": false,
+            "description": "Probe Gemini now (models.get for each candidate, then models.list; free metadata calls). Default false: show the last known status without any network call.",
+            "type": "boolean"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_models",
+      "title": "List model tiers and their status"
     },
     {
       "_meta": {

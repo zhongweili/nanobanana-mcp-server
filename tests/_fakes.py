@@ -11,6 +11,7 @@ import io
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from google.genai import errors as genai_errors
 from PIL import Image as PILImage
 
 from nanobanana_mcp_server.config.settings import (
@@ -22,12 +23,13 @@ from nanobanana_mcp_server.config.settings import (
     ServerConfig,
 )
 from nanobanana_mcp_server.engine import ImageEngine
-from nanobanana_mcp_server.services import AppServices
+from nanobanana_mcp_server.models import load_registry
+from nanobanana_mcp_server.services import AppServices, model_config_for
 from nanobanana_mcp_server.services.gemini_client import GeminiClient, RetryPolicy
 from nanobanana_mcp_server.services.model_selector import ModelSelector
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import Callable, Iterable, Mapping
     from pathlib import Path
 
     from nanobanana_mcp_server.store import ImageStore
@@ -158,3 +160,90 @@ def ctx_for(services: AppServices) -> Any:
 
 def models_of(services: AppServices, tier: ModelTier) -> FakeModels:
     return services.engine.clients[tier].client.aio.models
+
+
+# --- model registry (design 7.2/7.3) ----------------------------------------------------
+
+
+def not_found(model_id: str) -> genai_errors.ClientError:
+    """The 404 Gemini sends for an unknown model ID."""
+    message = f"models/{model_id} is not found for API version v1beta, or is not supported"
+    return genai_errors.ClientError(
+        404, {"error": {"code": 404, "message": message, "status": "NOT_FOUND"}}
+    )
+
+
+class RegistryModels(FakeModels):
+    """FakeModels that knows which model IDs exist; also answers models.get / models.list."""
+
+    def __init__(
+        self,
+        *,
+        missing: Iterable[str] = (),
+        existing: Iterable[str] = (),
+        listed: Iterable[str] = (),
+        probe_error: BaseException | None = None,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
+        self.missing = set(missing)
+        self.existing = set(existing)
+        self.listed = list(listed)
+        self.probe_error = probe_error
+        self.probed: list[str] = []
+        self.list_calls = 0
+
+    def models_called(self) -> list[str]:
+        return [c["model"] for c in self.calls]
+
+    async def generate_content(self, **kwargs: Any) -> Any:
+        if kwargs["model"] in self.missing:
+            self.calls.append(kwargs)
+            raise not_found(kwargs["model"])
+        return await super().generate_content(**kwargs)
+
+    async def get(self, *, model: str) -> Any:
+        self.probed.append(model)
+        if self.probe_error is not None:
+            raise self.probe_error
+        if model in self.existing:
+            return SimpleNamespace(name=f"models/{model}")
+        raise not_found(model)
+
+    async def list(self) -> Any:
+        self.list_calls += 1
+        if self.probe_error is not None:
+            raise self.probe_error
+        names = list(self.listed)
+
+        async def pager():
+            for name in names:
+                yield SimpleNamespace(name=f"models/{name}")
+
+        return pager()
+
+
+def fake_registry_services(
+    tmp_path: Path,
+    models: FakeModels,
+    *,
+    environ: Mapping[str, str] | None = None,
+    store: ImageStore | None = None,
+) -> AppServices:
+    """AppServices as build_services wires them (registry, per-tier clients) on fake models.
+
+    The registry is loaded from ``environ`` only (default: empty), never from the
+    real environment, so the user's NANOBANANA_* variables cannot leak in.
+    """
+    registry = load_registry(environ or {})
+    configs = {name: model_config_for(spec) for name, spec in registry.tiers.items()}
+    clients = {name: fake_gemini_client(cfg, models) for name, cfg in configs.items()}
+    out_dir = tmp_path / "out"
+    engine = ImageEngine(clients, output_dir=str(out_dir), store=store, registry=registry)
+    return AppServices(
+        server_config=ServerConfig(gemini_api_key="test-key", image_output_dir=str(out_dir)),
+        engine=engine,
+        selector=ModelSelector(ModelSelectionConfig(), configs, registry=registry),
+        store=store,
+        registry=registry,
+    )

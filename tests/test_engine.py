@@ -772,3 +772,106 @@ def test_lifespan_exit_waits_for_a_running_purge_before_closing(tmp_path: Path) 
 
     run(scenario())
     assert order == ["purge-done", "close"]
+
+
+# --- T5: the shared limit is not held during backoff (L2c P3) -----------------------------------
+
+
+def test_backoff_releases_the_shared_slot_to_other_calls(tmp_path: Path) -> None:
+    order: list[str] = []
+
+    async def real_sleep(delay: float) -> None:
+        order.append("backoff")
+        await asyncio.sleep(0.02)  # a real wait, so another call can take the slot
+
+    def call(name: str, outcome: Any) -> Any:
+        def produce() -> Any:
+            order.append(name)
+            return outcome
+        return produce
+
+    models = FakeModels([call("A1", api_error(429)), call("B", image_response(colored(2))),
+                         call("A2", image_response(colored(1)))])
+    client = fake_gemini_client(NanoBanana2Config(), models)
+    client._sleep = real_sleep
+    engine = ImageEngine({ModelTier.NB2: client}, output_dir=str(tmp_path / "out"),
+                         max_concurrency=1)
+
+    async def scenario():
+        first = asyncio.ensure_future(engine.generate(tier=ModelTier.NB2, prompt="a"))
+        await asyncio.sleep(0)  # A takes the only slot first
+        second = asyncio.ensure_future(engine.generate(tier=ModelTier.NB2, prompt="b"))
+        return await asyncio.gather(first, second)
+
+    first, second = run(scenario())
+    # With the slot held through the backoff, B could only run after A2.
+    assert order == ["A1", "backoff", "B", "A2"]
+    assert len(first.images) == 1 and len(second.images) == 1
+
+
+def test_limit_still_bounds_requests_across_retries(tmp_path: Path) -> None:
+    state = {"now": 0, "peak": 0}
+
+    async def slow_flaky():
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await asyncio.sleep(0.005)
+        state["now"] -= 1
+        return api_error(503)
+
+    models = FakeModels([slow_flaky] * 6)
+    engine = engine_for(models, tmp_path, max_concurrency=2)
+    result = run(engine.generate(tier=ModelTier.NB2, prompt="x", n=4))
+    assert state["peak"] == 2
+    assert len(result.images) == 4  # 6 failed attempts retried, then defaults succeed
+
+
+# --- T5: shutdown does not wait forever for a purge (L2c P3) ------------------------------------
+
+
+def test_lifespan_exit_gives_up_on_a_stuck_purge_and_closes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    import logging
+    import threading
+
+    order: list[str] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def opener() -> ImageStore:
+        store = ImageStore(tmp_path / "root")
+        real_close = store.close
+
+        def stuck_purge() -> int:
+            started.set()
+            release.wait(5)
+            order.append("purge-done")
+            return 0
+
+        def close() -> None:
+            order.append("close")
+            real_close()
+
+        store.purge_expired = stuck_purge  # type: ignore[method-assign]
+        store.close = close  # type: ignore[method-assign]
+        return store
+
+    services = fake_services(tmp_path)
+    services.store_opener = opener
+    services.purge_interval = 3600
+    services.shutdown_timeout = 0.05
+
+    async def scenario():
+        async with services.running():
+            while not started.is_set():
+                await asyncio.sleep(0.001)
+        assert services._purge_task is None
+        assert order == ["close"]  # closed without waiting for the purge
+        release.set()
+
+    with caplog.at_level(logging.WARNING, logger="nanobanana_mcp_server.services"):
+        run(scenario())
+    assert order == ["close", "purge-done"]
+    assert any("still running after 0.05s" in r.getMessage() for r in caplog.records)
+    assert services.store is None

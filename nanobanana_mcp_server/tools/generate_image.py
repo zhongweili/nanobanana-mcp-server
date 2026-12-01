@@ -1,6 +1,7 @@
+from collections.abc import Sequence
 import logging
 import os
-from typing import Annotated, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
@@ -15,9 +16,24 @@ from ..engine import EngineResult, InputImage
 from ..services import services_from
 from ..utils.validation_utils import validate_input_image_path, validate_output_path
 
+if TYPE_CHECKING:
+    TierName = str
 
-def register_generate_image_tool(server: FastMCP):
-    """Register the generate_image tool with the FastMCP server."""
+
+def _tier_literal(tiers: Sequence[str] | None) -> Any:
+    """``Literal[...]`` of the registry's tiers plus ``auto`` (design 7.2: fixed per deployment)."""
+    if tiers is None:
+        from ..models import load_registry
+
+        tiers = load_registry().tier_names()
+    names = tuple(dict.fromkeys([*tiers, "auto"]))
+    return Literal[names]
+
+
+def register_generate_image_tool(server: FastMCP, tiers: Sequence[str] | None = None):
+    """Register the generate_image tool; ``model_tier``'s enum comes from ``tiers``."""
+    if not TYPE_CHECKING:  # the type checker sees the module-level ``str`` alias
+        TierName = _tier_literal(tiers)  # noqa: N806
 
     @server.tool(
         annotations={
@@ -74,11 +90,14 @@ def register_generate_image_tool(server: FastMCP):
             ),
         ] = "auto",
         model_tier: Annotated[
-            str | None,
+            TierName | None,
             Field(
-                description="Model tier: 'flash' (legacy, 1024px), 'nb2' (4K at Flash speed, default), "
-                "'pro' (max quality, 4K), or 'auto' (smart selection). "
-                "Default: 'auto' - automatically selects nb2 or pro based on prompt."
+                description="Model tier: 'nb2' (4K at Flash speed, the default), 'pro' "
+                "(complex compositions and heavy text rendering, 4K, about twice the "
+                "price of nb2), 'flash' (legacy, 1024px), or any other tier configured "
+                "in the model registry. 'auto' always means the configured default "
+                "tier; it never upgrades to Pro on its own. See list_models for the "
+                "model IDs, capabilities and prices behind each tier."
             ),
         ] = "auto",
         resolution: Annotated[
@@ -92,7 +111,7 @@ def register_generate_image_tool(server: FastMCP):
             str | None,
             Field(
                 description="Reasoning depth hint: 'low' (faster), 'high' (better quality). "
-                "Applied to the 'nb2' model; 'high' also biases auto-selection toward Pro. "
+                "Applied to the 'nb2' model; it does not change the tier. "
                 "Default: None (auto)."
             ),
         ] = None,
@@ -195,12 +214,9 @@ def register_generate_image_tool(server: FastMCP):
                 else:
                     detected_mode = "generate"
 
-            # Parse model tier
-            try:
-                tier = ModelTier(model_tier) if model_tier else ModelTier.AUTO
-            except ValueError:
-                logger.warning(f"Invalid model_tier '{model_tier}', defaulting to AUTO")
-                tier = ModelTier.AUTO
+            # The schema limits model_tier to the registry's tiers plus "auto";
+            # "auto" is the default tier (design 7.4: no prompt-based upgrade).
+            tier = str(model_tier or "auto")
 
             # Validate thinking level for Pro model
             try:
@@ -213,7 +229,7 @@ def register_generate_image_tool(server: FastMCP):
             services = services_from(_ctx)
             model_selector = services.selector
 
-            # Select model based on prompt and parameters
+            # Explicit tier, or the default tier for auto (the prompt plays no part)
             selected_tier = model_selector.select_tier(
                 prompt=prompt,
                 requested_tier=tier,
@@ -227,7 +243,7 @@ def register_generate_image_tool(server: FastMCP):
             model_info = model_selector.get_model_info(selected_tier)
             logger.info(
                 f"Selected {model_info['emoji']} {model_info['name']} "
-                f"({selected_tier.value}) for this request"
+                f"({selected_tier}) for this request"
             )
 
             # Validation
@@ -261,7 +277,7 @@ def register_generate_image_tool(server: FastMCP):
             grounding_applied = False
             handle_params = {
                 "mode": detected_mode,
-                "model_tier": selected_tier.value,
+                "model_tier": selected_tier,
                 "model_id": model_info.get("model_id"),
                 "requested_tier": model_tier,
                 "n": n,
@@ -282,13 +298,13 @@ def register_generate_image_tool(server: FastMCP):
                         files_api.create_file_data_part(file_id), file_id=file_id
                     )
                     logger.info(
-                        f"Edit mode ({selected_tier.value.upper()}): using file_id {file_id}, "
+                        f"Edit mode ({selected_tier.upper()}): using file_id {file_id}, "
                         f"output_path={output_path}"
                     )
                 else:
                     source = InputImage.from_path(input_image_paths[0])
                     logger.info(
-                        f"Edit mode ({selected_tier.value.upper()}): using file path "
+                        f"Edit mode ({selected_tier.upper()}): using file path "
                         f"{input_image_paths[0]}, output_path={output_path}"
                     )
                 # Edits make one request, as in 0.5 (n applies to generation only).
@@ -310,7 +326,7 @@ def register_generate_image_tool(server: FastMCP):
                 input_images = [InputImage.from_path(path) for path in input_image_paths or []]
                 if input_images:
                     logger.info(f"Loaded {len(input_images)} input images from file paths")
-                logger.info(f"Using {selected_tier.value.upper()} model: {model_info['model_id']}")
+                logger.info(f"Using {selected_tier.upper()} model: {model_info['model_id']}")
                 result = await engine.generate(
                     tier=selected_tier,
                     prompt=prompt,
@@ -397,7 +413,7 @@ def register_generate_image_tool(server: FastMCP):
                 model_emoji = model_info["emoji"]
                 summary_lines = [
                     f"✅ {action_verb} {len(metadata)} image(s) with {model_emoji} {model_name}.",
-                    f"📊 **Model**: {selected_tier.value.upper()} tier",
+                    f"📊 **Model**: {selected_tier.upper()} tier",
                 ]
 
                 # Add model-specific information
@@ -413,6 +429,7 @@ def register_generate_image_tool(server: FastMCP):
                         summary_lines.append("🔍 **Grounding**: Enabled (Google Search)")
                     if aspect_ratio in ("4:1", "1:4", "8:1", "1:8"):
                         summary_lines.append(f"📐 **Extreme Aspect Ratio**: {aspect_ratio}")
+                summary_lines.extend(f"⚠️ {w}" for w in result.warnings)
                 if result.errors:
                     summary_lines.append(
                         f"⚠️ {len(result.errors)} of {result.requested} request(s) failed: "
@@ -480,11 +497,11 @@ def register_generate_image_tool(server: FastMCP):
             structured_content = {
                 "mode": detected_mode,
                 "return_full_image": bool(effective_return_full_image),
-                "model_tier": selected_tier.value,
+                "model_tier": selected_tier,
                 "model_name": model_info["name"],
-                "model_id": model_info["model_id"],
+                "model_id": result.model_id,
                 "requested_tier": model_tier,
-                "auto_selected": tier == ModelTier.AUTO,
+                "auto_selected": tier == "auto",
                 "thinking_level": thinking_level if selected_tier == ModelTier.NB2 else None,
                 "resolution": resolution,
                 "grounding_enabled": grounding_applied
@@ -533,6 +550,14 @@ def register_generate_image_tool(server: FastMCP):
                     2,
                 ),
             }
+
+            if result.fallback_from:
+                # Design 7.3: a fallback is never silent.
+                extra: dict[str, Any] = {
+                    "model_fallback_from": result.fallback_from,
+                    "warnings": list(result.warnings),
+                }
+                structured_content = {**structured_content, **extra}
 
             action_verb = "edited" if detected_mode == "edit" else "generated"
             logger.info(

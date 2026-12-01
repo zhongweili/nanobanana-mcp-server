@@ -360,6 +360,39 @@ class StateStore:
                 (key, value),
             )
 
+    # model_status (design 7.3; read and written through models.ModelStatusBook) --
+
+    def get_model_status(self, model_id: str) -> dict[str, Any] | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT model_id, status, source, checked_at, detail FROM model_status "
+                "WHERE model_id = ?",
+                (model_id,),
+            ).fetchone()
+        return dict(row) if row else None
+
+    def set_model_status(
+        self,
+        model_id: str,
+        status: str,
+        source: str,
+        checked_at: str,
+        detail: str | None,
+        *,
+        keep_source: str | None = None,
+    ) -> None:
+        """Upsert one row; with ``keep_source``, an existing row from that source is kept."""
+        guard = " WHERE model_status.source != ?" if keep_source else ""
+        params: tuple[Any, ...] = (model_id, status, source, checked_at, detail)
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO model_status(model_id, status, source, checked_at, detail) "
+                "VALUES (?, ?, ?, ?, ?) ON CONFLICT(model_id) DO UPDATE SET "
+                "status = excluded.status, source = excluded.source, "
+                "checked_at = excluded.checked_at, detail = excluded.detail" + guard,
+                (*params, keep_source) if keep_source else params,
+            )
+
 
 # --- BlobStore -------------------------------------------------------------------
 

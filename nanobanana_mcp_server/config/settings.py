@@ -1,4 +1,4 @@
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from enum import Enum
 import os
 from pathlib import Path
@@ -196,40 +196,12 @@ class NanoBanana2Config(ProImageConfig):
 
 @dataclass
 class ModelSelectionConfig:
-    """Configuration for intelligent model selection."""
+    """Which tier ``auto`` means (design 7.4: no keyword scoring, no upgrade to Pro).
+
+    ``AUTO`` defers to the model registry's ``default_tier`` (``nb2``).
+    """
 
     default_tier: ModelTier = ModelTier.AUTO
-    auto_quality_keywords: list[str] = field(
-        default_factory=lambda: [
-            "4k",
-            "high quality",
-            "professional",
-            "production",
-            "high-res",
-            "high resolution",
-            "detailed",
-            "sharp",
-            "crisp",
-            "hd",
-            "ultra",
-            "premium",
-            "magazine",
-            "print",
-        ]
-    )
-    auto_speed_keywords: list[str] = field(
-        default_factory=lambda: [
-            "quick",
-            "fast",
-            "draft",
-            "prototype",
-            "sketch",
-            "rapid",
-            "rough",
-            "temporary",
-            "test",
-        ]
-    )
 
     @classmethod
     def from_env(cls) -> "ModelSelectionConfig":
@@ -245,19 +217,19 @@ class ModelSelectionConfig:
         return cls(default_tier=default_tier)
 
 
-def describe_default_model(tier: ModelTier) -> str:
-    """One-line description of the configured default model behavior."""
-    names = {
-        ModelTier.FLASH: FlashImageConfig.from_env().model_name,
-        ModelTier.PRO: ProImageConfig.from_env().model_name,
-        ModelTier.NB2: NanoBanana2Config.from_env().model_name,
-    }
-    if tier == ModelTier.AUTO:
+def describe_default_model(tier: ModelTier | str) -> str:
+    """One line for the startup log: the tier and its candidate chain, from the registry."""
+    from ..models import describe_tier, load_registry
+
+    load_dotenv()
+    registry = load_registry()
+    name = str(getattr(tier, "value", tier))
+    if name == ModelTier.AUTO:
         return (
-            f"auto (defaults to {names[ModelTier.NB2]}; "
-            "Pro when a request scores higher for quality)"
+            f"auto (= default tier {describe_tier(registry, registry.default_tier)}; "
+            "Pro and other tiers only when requested)"
         )
-    return f"{tier.value} ({names[tier]})"
+    return describe_tier(registry, name)
 
 
 @dataclass

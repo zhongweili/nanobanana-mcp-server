@@ -1,4 +1,9 @@
-"""Model tier selection for image requests."""
+"""Model tier selection for image requests (design 7.4).
+
+``auto`` is the configured default tier (``NANOBANANA_MODEL``, else the
+registry's ``default_tier``, ``nb2``). It no longer scores prompt keywords or
+parameters to upgrade a request to Pro: the caller picks Pro explicitly.
+"""
 
 from __future__ import annotations
 
@@ -16,156 +21,77 @@ from ..config.settings import (
 if TYPE_CHECKING:
     from collections.abc import Mapping
 
+    from ..models import ModelRegistry
+
+BUILTIN_TIERS = (ModelTier.NB2, ModelTier.PRO, ModelTier.FLASH)
+
 
 class ModelSelector:
-    """
-    Model tier selection.
-
-    Picks Flash, NB2 or Pro for a request from the explicit tier or, for
-    ``auto``, from prompt analysis. The generation itself runs in ``ImageEngine``.
-    """
+    """Resolve a requested tier (or ``auto``) to a tier name; report what a tier runs."""
 
     def __init__(
         self,
         selection_config: ModelSelectionConfig,
-        model_configs: Mapping[ModelTier, Any] | None = None,
+        model_configs: Mapping[Any, Any] | None = None,
+        *,
+        registry: ModelRegistry | None = None,
     ):
         """
         Args:
-            selection_config: Selection strategy configuration
+            selection_config: ``default_tier`` used for ``auto`` when there is no registry
             model_configs: Per-tier model configuration (``model_name`` is reported)
+            registry: Merged model registry; its tiers and default tier take precedence
         """
         self.config = selection_config
         self.model_configs = dict(model_configs or {})
+        self.registry = registry
         self.logger = logging.getLogger(__name__)
 
-    def select_tier(self, prompt: str, requested_tier: ModelTier | None = None, **kwargs) -> ModelTier:
+    def tier_names(self) -> list[str]:
+        if self.registry is not None:
+            return self.registry.tier_names()
+        return [t.value for t in BUILTIN_TIERS]
+
+    def default_tier(self) -> str:
+        if self.registry is not None:
+            return self.registry.default_tier
+        configured = self.config.default_tier
+        if configured in BUILTIN_TIERS:
+            return str(configured.value)
+        return ModelTier.NB2.value
+
+    def select_tier(
+        self, prompt: str, requested_tier: ModelTier | str | None = None, **_context: Any
+    ) -> str:
+        """The tier to run: the requested one, or the default tier for ``auto``/None.
+
+        The prompt and the other request parameters are accepted for logging and
+        compatibility only; they never change the choice.
         """
-        Select the model tier for a request.
-
-        Args:
-            prompt: User's image generation/edit prompt
-            requested_tier: Explicit model tier request (or None for auto)
-            **kwargs: Additional context (n, resolution, input_images, etc.)
-        """
-        if requested_tier in (ModelTier.FLASH, ModelTier.PRO, ModelTier.NB2):
-            self.logger.info(f"Explicit {requested_tier.value.upper()} model selection")
-            return requested_tier
-
-        if requested_tier == ModelTier.AUTO or requested_tier is None:
-            tier = self._auto_select(prompt, **kwargs)
-            self.logger.info(
-                f"Auto-selected {tier.value.upper()} model for prompt: '{prompt[:50]}...'"
-            )
-            return tier
-
-        self.logger.warning(f"Unknown model tier '{requested_tier}', falling back to NB2")
-        return ModelTier.NB2
-
-    def _auto_select(self, prompt: str, **kwargs) -> ModelTier:
-        """
-        Automatic model selection based on prompt and context analysis.
-
-        Decision factors:
-        1. Quality keywords in prompt (4k, professional, etc.)
-        2. Speed keywords in prompt (quick, draft, etc.)
-        3. Resolution requirements
-        4. Multi-image conditioning
-        5. Batch size
-
-        Args:
-            prompt: User's prompt text
-            **kwargs: Additional context
-
-        Returns:
-            Selected ModelTier (FLASH or PRO)
-        """
-        quality_score = 0
-        speed_score = 0
-
-        prompt_lower = prompt.lower()
-
-        # Analyze prompt for quality indicators
-        quality_score = sum(
-            1 for keyword in self.config.auto_quality_keywords if keyword in prompt_lower
-        )
-
-        # Analyze prompt for speed indicators
-        speed_score = sum(
-            1 for keyword in self.config.auto_speed_keywords if keyword in prompt_lower
-        )
-
-        # Strong quality indicators (weighted heavily)
-        strong_quality_keywords = ["4k", "professional", "production", "high-res", "hd"]
-        strong_quality_matches = sum(
-            1 for keyword in strong_quality_keywords if keyword in prompt_lower
-        )
-        quality_score += strong_quality_matches * 2  # Double weight
-
-        # Resolution parameter analysis
-        # NB2 supports 4K natively, so resolution alone is not a PRO signal.
-        # PRO is only favoured by strong quality keywords or thinking_level=high.
-
-        # Batch size consideration
-        n = kwargs.get("n", 1)
-        if n > 2:
-            # Multiple images favor speed
-            speed_score += 1
-            self.logger.debug(f"Multiple images requested (n={n}), favoring speed")
-
-        # Multi-image conditioning
-        input_images = kwargs.get("input_images")
-        if input_images and len(input_images) > 1:
-            # Pro model handles multi-image conditioning better
-            quality_score += 1
-            self.logger.debug(
-                f"Multi-image conditioning ({len(input_images)} images), favoring quality"
-            )
-
-        # Thinking level hint — PRO-only feature, strong signal
-        thinking_level = (kwargs.get("thinking_level") or "").lower()
-        if thinking_level == "high":
-            quality_score += 3
-            self.logger.debug("thinking_level=high requested - favoring Pro model")
-
-        # Note: enable_grounding no longer boosts Pro — NB2 also supports grounding
-
-        # Decision logic
-        self.logger.debug(
-            f"Model selection scores - Quality: {quality_score}, Speed: {speed_score}"
-        )
-
-        if quality_score > speed_score:
-            self.logger.info(
-                f"Selected PRO model (quality_score={quality_score} > speed_score={speed_score})"
-            )
-            return ModelTier.PRO
+        name = str(getattr(requested_tier, "value", requested_tier) or "auto").strip().lower()
+        if name in self.tier_names():
+            self.logger.info(f"Explicit {name} model selection")
+            return name
+        default = self.default_tier()
+        if name != "auto":
+            self.logger.warning(f"Unknown model tier {requested_tier!r}, using {default}")
         else:
-            self.logger.info(
-                f"Selected NB2 model (speed_score={speed_score} >= quality_score={quality_score})"
-            )
-            return ModelTier.NB2
+            self.logger.info(f"auto -> default tier {default} (prompt: {prompt[:50]!r})")
+        return default
 
-    def _configured_model_id(self, tier: ModelTier, default: str) -> str:
+    def _configured_model_id(self, tier: str, default: str) -> str:
         """Configured model_name for a tier, or the built-in default."""
         model_name = getattr(self.model_configs.get(tier), "model_name", None)
         return model_name if isinstance(model_name, str) and model_name.strip() else default
 
-    def get_model_info(self, tier: ModelTier) -> dict:
-        """
-        Get information about a specific model tier.
-
-        Args:
-            tier: Model tier to query
-
-        Returns:
-            Dictionary with model information
-        """
-        if tier == ModelTier.PRO:
+    def get_model_info(self, tier: ModelTier | str) -> dict[str, Any]:
+        """Display information about a tier; ``model_id`` is the tier's configured first ID."""
+        name = str(getattr(tier, "value", tier))
+        if name == ModelTier.PRO:
             return {
                 "tier": "pro",
                 "name": "Gemini 3 Pro Image",
-                "model_id": self._configured_model_id(ModelTier.PRO, ProImageConfig.model_name),
+                "model_id": self._configured_model_id(name, ProImageConfig.model_name),
                 "max_resolution": "4K (3840px)",
                 "features": [
                     "4K resolution",
@@ -176,11 +102,11 @@ class ModelSelector:
                 "best_for": "Professional assets, production-ready images",
                 "emoji": "🏆",
             }
-        elif tier == ModelTier.NB2:
+        if name == ModelTier.NB2:
             return {
                 "tier": "nb2",
                 "name": "Gemini 3.1 Flash Image",
-                "model_id": self._configured_model_id(ModelTier.NB2, NanoBanana2Config.model_name),
+                "model_id": self._configured_model_id(name, NanoBanana2Config.model_name),
                 "max_resolution": "4K (3840px)",
                 "features": [
                     "Flash-speed generation",
@@ -192,13 +118,23 @@ class ModelSelector:
                 "best_for": "Production images at Flash speed",
                 "emoji": "🍌",
             }
-        else:  # FLASH
+        if name == ModelTier.FLASH:
             return {
                 "tier": "flash",
                 "name": "Gemini 2.5 Flash Image",
-                "model_id": self._configured_model_id(ModelTier.FLASH, FlashImageConfig.model_name),
+                "model_id": self._configured_model_id(name, FlashImageConfig.model_name),
                 "max_resolution": "1024px",
                 "features": ["Very fast generation", "Low latency", "High-volume support"],
                 "best_for": "Rapid prototyping, quick iterations",
                 "emoji": "⚡",
             }
+        spec = self.registry.tiers.get(name) if self.registry is not None else None
+        return {
+            "tier": name,
+            "name": spec.display_name if spec else name,
+            "model_id": spec.candidates[0] if spec else self._configured_model_id(name, name),
+            "max_resolution": spec.max_resolution.upper() if spec else "unknown",
+            "features": [k for k, v in (spec.supports.items() if spec else []) if v],
+            "best_for": "Configured in the model registry",
+            "emoji": "🧩",
+        }

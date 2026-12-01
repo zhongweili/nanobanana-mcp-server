@@ -102,3 +102,52 @@ class NoImageReturnedError(GeminiCallError):
     def __init__(self, message: str, *, finish_reason: str | None = None) -> None:
         super().__init__(message)
         self.finish_reason = finish_reason
+
+
+class ModelNotFoundError(GeminiCallError):
+    """Gemini answered "model not found" (404) for one model ID: try the next candidate."""
+
+    code = "model_unavailable"
+
+    def __init__(self, message: str, *, model_id: str | None = None) -> None:
+        super().__init__(message, status=404)
+        self.model_id = model_id
+
+
+class ModelUnavailableError(GeminiCallError):
+    """No candidate of the tier could be used (design 3.8 ``model_unavailable``)."""
+
+    code = "model_unavailable"
+
+    def __init__(
+        self,
+        tier: str,
+        tried: list[str],
+        *,
+        skipped: list[str] | None = None,
+        pinned_by: str | None = None,
+    ) -> None:
+        self.tier = tier
+        self.tried = list(tried)
+        self.skipped = list(skipped or [])
+        self.pinned_by = pinned_by
+        if pinned_by:
+            message = (
+                f"Model {', '.join(self.tried)} for tier {tier!r} was not found. "
+                f"It is set by {pinned_by}; check that environment variable."
+            )
+        else:
+            parts = []
+            if self.tried:
+                parts.append(f"tried: {', '.join(self.tried)}")
+            if self.skipped:
+                parts.append(
+                    f"marked unavailable within the last hour: {', '.join(self.skipped)}"
+                )
+            message = f"No model of tier {tier!r} is available ({'; '.join(parts)})."
+        super().__init__(message, status=404)
+
+    @property
+    def details(self) -> dict[str, object]:
+        return {"tier": self.tier, "tried": self.tried, "skipped": self.skipped,
+                "pinned_by": self.pinned_by}

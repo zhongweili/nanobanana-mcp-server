@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 import logging
 import random
@@ -27,6 +28,7 @@ from ..config.settings import (
 from ..core.exceptions import (
     AuthenticationError,
     GeminiCallError,
+    ModelNotFoundError,
     NoImageReturnedError,
     RateLimitedError,
     SafetyBlockedError,
@@ -36,6 +38,7 @@ from ..core.exceptions import (
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
+    from contextlib import AbstractAsyncContextManager
 
 # finish_reason / block_reason names that mean "withheld for safety or policy".
 SAFETY_REASONS = frozenset(
@@ -85,12 +88,26 @@ def _reason_name(value: object) -> str | None:
     return text.rsplit(".", 1)[-1].upper() or None
 
 
-def map_api_error(error: genai_errors.APIError) -> GeminiCallError:
+def is_model_not_found(error: genai_errors.APIError) -> bool:
+    """A 404 that names a model (or says nothing): the model ID does not exist here.
+
+    A 404 about something else (say, a Files API reference) does not count, so it
+    never marks a model unavailable.
+    """
+    if getattr(error, "code", None) != 404:
+        return False
+    message = str(getattr(error, "message", None) or "").lower()
+    return not message or "model" in message
+
+
+def map_api_error(error: genai_errors.APIError, model_id: str | None = None) -> GeminiCallError:
     """Translate an SDK API error into this server's error model (no secrets included)."""
     code = getattr(error, "code", None)
     status = getattr(error, "status", None) or ""
     message = getattr(error, "message", None) or ""
     detail = f"Gemini API error {code} {status}: {message}".strip()
+    if is_model_not_found(error):
+        return ModelNotFoundError(detail, model_id=model_id)
     if code == 429:
         return RateLimitedError(detail, status=code)
     if isinstance(code, int) and 500 <= code < 600:
@@ -261,12 +278,18 @@ class GeminiClient:
         *,
         system_instruction: str | None = None,
         enable_grounding: bool = False,
+        model: str | None = None,
+        limiter: AbstractAsyncContextManager[Any] | None = None,
     ) -> Any:
         """Call ``models.generate_content`` through ``client.aio``, with retries.
 
         Retries only 429 and 5xx answers, with exponential backoff capped by
         ``RetryPolicy.max_delay``; the whole call, waits included, is bounded by
         ``RetryPolicy.total_timeout``. Cancellation propagates at once.
+        ``model`` replaces the configured model ID for this call (candidate
+        fallback). ``limiter`` (the engine's shared semaphore) is held only while a
+        request is in flight: it is released for each backoff wait and taken again
+        before the retry, so a waiting call never blocks other calls.
         """
         request_config = self.build_config(
             config,
@@ -274,41 +297,50 @@ class GeminiClient:
             system_instruction=system_instruction,
             enable_grounding=enable_grounding,
         )
-        api_kwargs = {"model": self.model_name, "contents": contents, "config": request_config}
-        self.logger.debug(f"Calling Gemini API: model={self.model_name}")
-        return await self._call_with_retry(api_kwargs)
+        model_id = model or self.model_name
+        api_kwargs = {"model": model_id, "contents": contents, "config": request_config}
+        self.logger.debug(f"Calling Gemini API: model={model_id}")
+        return await self._call_with_retry(api_kwargs, limiter)
 
-    async def _call_with_retry(self, api_kwargs: dict[str, Any]) -> Any:
+    async def _call_with_retry(
+        self,
+        api_kwargs: dict[str, Any],
+        limiter: AbstractAsyncContextManager[Any] | None = None,
+    ) -> Any:
         policy = self.retry_policy
-        deadline = self._clock() + policy.total_timeout
+        deadline: float | None = None  # starts once the first request may go out
         attempt = 0
         while True:
             attempt += 1
-            remaining = deadline - self._clock()
-            if remaining <= 0:
-                raise UpstreamTimeoutError(
-                    f"Gemini call exceeded its {policy.total_timeout:g}s time limit"
-                )
-            try:
-                async with asyncio.timeout(remaining):
-                    return await self.client.aio.models.generate_content(**api_kwargs)
-            except (TimeoutError, httpx.TimeoutException) as e:
-                raise UpstreamTimeoutError(
-                    f"Gemini call timed out (limit {policy.total_timeout:g}s)"
-                ) from e
-            except genai_errors.APIError as e:
-                mapped = map_api_error(e)
-                if not mapped.retryable or attempt >= policy.max_attempts:
-                    self.logger.error(f"{mapped} (attempt {attempt}/{policy.max_attempts})")
-                    raise mapped from e
-                delay = policy.delay(attempt, self._rand())
-                if self._clock() + delay >= deadline:
-                    self.logger.error(f"{mapped}; no time left for another attempt")
-                    raise mapped from e
-                self.logger.warning(
-                    f"{mapped}; retry {attempt}/{policy.max_attempts - 1} in {delay:.1f}s"
-                )
-                await self._sleep(delay)
+            async with limiter if limiter is not None else contextlib.nullcontext():
+                if deadline is None:
+                    deadline = self._clock() + policy.total_timeout
+                remaining = deadline - self._clock()
+                if remaining <= 0:
+                    raise UpstreamTimeoutError(
+                        f"Gemini call exceeded its {policy.total_timeout:g}s time limit"
+                    )
+                try:
+                    async with asyncio.timeout(remaining):
+                        return await self.client.aio.models.generate_content(**api_kwargs)
+                except (TimeoutError, httpx.TimeoutException) as e:
+                    raise UpstreamTimeoutError(
+                        f"Gemini call timed out (limit {policy.total_timeout:g}s)"
+                    ) from e
+                except genai_errors.APIError as e:
+                    mapped = map_api_error(e, api_kwargs.get("model"))
+                    if not mapped.retryable or attempt >= policy.max_attempts:
+                        self.logger.error(f"{mapped} (attempt {attempt}/{policy.max_attempts})")
+                        raise mapped from e
+                    delay = policy.delay(attempt, self._rand())
+                    if self._clock() + delay >= deadline:
+                        self.logger.error(f"{mapped}; no time left for another attempt")
+                        raise mapped from e
+                    self.logger.warning(
+                        f"{mapped}; retry {attempt}/{policy.max_attempts - 1} in {delay:.1f}s"
+                    )
+            # Back off outside the limiter: the slot goes to another request meanwhile.
+            await self._sleep(delay)
 
     async def generate_images(
         self,
@@ -318,6 +350,8 @@ class GeminiClient:
         *,
         system_instruction: str | None = None,
         enable_grounding: bool = False,
+        model: str | None = None,
+        limiter: AbstractAsyncContextManager[Any] | None = None,
     ) -> list[bytes]:
         """One request; returns its image bytes or raises a ``GeminiCallError``."""
         response = await self.generate_content(
@@ -326,6 +360,8 @@ class GeminiClient:
             aspect_ratio,
             system_instruction=system_instruction,
             enable_grounding=enable_grounding,
+            model=model,
+            limiter=limiter,
         )
         return self.extract_images(response)
 
@@ -378,6 +414,27 @@ class GeminiClient:
             "Gemini returned no image" + (f"; it replied: {said}" if said else ""),
             finish_reason=finish,
         )
+
+    # --- model probes (list_models refresh; free metadata calls, never at startup) ---
+
+    async def probe_model(self, model_id: str) -> bool:
+        """``models.get``: True if the ID exists, False on 404; other errors propagate."""
+        try:
+            await self.client.aio.models.get(model=model_id)
+        except genai_errors.APIError as e:
+            if getattr(e, "code", None) == 404:
+                return False
+            raise map_api_error(e, model_id) from e
+        return True
+
+    async def list_model_ids(self) -> list[str]:
+        """``models.list``: bare model IDs (``models/x`` and ``publishers/…/models/x`` -> ``x``)."""
+        try:
+            pager = await self.client.aio.models.list()
+            names = [str(getattr(m, "name", "") or "") async for m in pager]
+        except genai_errors.APIError as e:
+            raise map_api_error(e) from e
+        return [name.rsplit("/", 1)[-1] for name in names if name]
 
     # --- Files API (legacy upload_file tool and file_id edits; removed in T7) -----
 

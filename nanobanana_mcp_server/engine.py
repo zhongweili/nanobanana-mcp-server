@@ -13,6 +13,7 @@ import asyncio
 import contextlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
+import functools
 import hashlib
 from io import BytesIO
 import logging
@@ -28,8 +29,13 @@ from google.genai import types as gx
 from PIL import Image as PILImage
 
 from .config.constants import TEMP_FILE_SUFFIX, THUMBNAIL_SIZE
-from .config.settings import ModelTier, ThinkingLevel
-from .core.exceptions import ImageProcessingError, ValidationError
+from .core.exceptions import (
+    ImageProcessingError,
+    ModelNotFoundError,
+    ModelUnavailableError,
+    ValidationError,
+)
+from .models import ModelStatusBook
 from .store import PathEscapeError
 from .utils.image_utils import create_thumbnail, validate_image_format
 from .utils.validation_utils import resolve_output_path, validate_aspect_ratio_string
@@ -37,7 +43,9 @@ from .utils.validation_utils import resolve_output_path, validate_aspect_ratio_s
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
 
+    from .config.settings import ModelTier, ThinkingLevel
     from .core.progress_tracker import ProgressTracker
+    from .models import ModelRegistry
     from .services.gemini_client import GeminiClient
     from .store import ImageStore
 
@@ -102,11 +110,14 @@ class EngineImage:
 
 @dataclass
 class EngineResult:
-    tier: ModelTier
+    tier: str
     model_id: str
     requested: int
     images: list[EngineImage] = field(default_factory=list)
     errors: list[Exception] = field(default_factory=list)
+    # Set when a candidate other than the first in the tier's chain served the call.
+    fallback_from: str | None = None
+    warnings: list[str] = field(default_factory=list)
 
     @property
     def previews(self) -> list[MCPImage]:
@@ -115,6 +126,26 @@ class EngineResult:
     @property
     def metadata(self) -> list[dict[str, Any]]:
         return [img.metadata for img in self.images]
+
+
+@dataclass(frozen=True)
+class _Target:
+    """Where a call goes: the tier's client and its candidate chain.
+
+    ``legacy`` (no registry) keeps the 0.6 T4 behaviour: the client's own model ID,
+    no fallback, no status. ``pinned_by`` names the env var that fixed the only ID.
+    """
+
+    tier: str
+    family: str
+    client: GeminiClient
+    chain: tuple[str, ...]
+    pinned_by: str | None = None
+    legacy: bool = False
+
+
+def _tier_name(tier: ModelTier | str) -> str:
+    return str(getattr(tier, "value", tier)).strip().lower()
 
 
 @dataclass
@@ -148,21 +179,30 @@ def enhance_prompt_for_pro(prompt: str, resolution: str | None, negative_prompt:
 
 
 class ImageEngine:
-    """Generate and edit images with one Gemini client per model tier."""
+    """Generate and edit images with one Gemini client per model tier.
+
+    With a ``registry`` (production), a tier's model ID comes from its candidate
+    chain (design 7.3): candidates marked unavailable in the store are skipped, a
+    "model not found" answer marks the ID unavailable and moves to the next
+    candidate, and the result says so (``fallback_from``, ``warnings``). Clients
+    are looked up by tier name, then by the tier's family.
+    """
 
     def __init__(
         self,
-        clients: Mapping[ModelTier, GeminiClient],
+        clients: Mapping[ModelTier | str, GeminiClient],
         *,
         output_dir: str,
         store: ImageStore | None = None,
         progress: ProgressTracker | None = None,
         max_concurrency: int = 4,
+        registry: ModelRegistry | None = None,
     ) -> None:
-        self.clients = dict(clients)
+        self.clients: dict[ModelTier | str, GeminiClient] = dict(clients)
         self.output_dir = output_dir
         self.store = store
         self.progress = progress
+        self.registry = registry
         self.max_concurrency = max(1, max_concurrency)
         # One semaphore per event loop, shared by every call on that loop, so the
         # limit bounds all upstream requests in flight, not each call's own batch.
@@ -178,24 +218,33 @@ class ImageEngine:
             self._semaphores[loop] = semaphore
         return semaphore
 
-    def client_for(self, tier: ModelTier) -> GeminiClient:
-        try:
-            return self.clients[tier]
-        except KeyError:
-            raise ValidationError(
-                f"No Gemini client configured for model tier {tier.value!r}"
-            ) from None
+    def client_for(self, tier: ModelTier | str) -> GeminiClient:
+        name = _tier_name(tier)
+        client = self.clients.get(name)
+        if client is None:
+            raise ValidationError(f"No Gemini client configured for model tier {name!r}")
+        return client
 
-    @staticmethod
-    def _is_flash(tier: ModelTier) -> bool:
-        return tier == ModelTier.FLASH
+    def _target(self, tier: ModelTier | str) -> _Target:
+        name = _tier_name(tier)
+        if self.registry is None:
+            client = self.client_for(name)
+            return _Target(name, name, client, (client.model_name,), legacy=True)
+        try:
+            spec = self.registry.get(name)
+        except (KeyError, ValueError) as e:
+            raise ValidationError(str(e)) from None
+        client = self.clients.get(spec.name) or self.clients.get(spec.family)
+        if client is None:
+            raise ValidationError(f"No Gemini client configured for model tier {spec.name!r}")
+        return _Target(spec.name, spec.family, client, spec.candidates, spec.pinned_by)
 
     # --- public API ----------------------------------------------------------------
 
     async def generate(
         self,
         *,
-        tier: ModelTier,
+        tier: ModelTier | str,
         prompt: str,
         n: int = 1,
         negative_prompt: str | None = None,
@@ -214,9 +263,10 @@ class ImageEngine:
         off unless the caller asks for it.
         """
         _check_count(n)
-        client = self.client_for(tier)
+        target = self._target(tier)
+        client = target.client
         cfg = client.gemini_config
-        flash = self._is_flash(tier)
+        flash = target.family == "flash"
         parts = [img.to_part() for img in input_images]  # validates MIME before any call
 
         if flash:
@@ -237,8 +287,8 @@ class ImageEngine:
             grounding = bool(enable_grounding) and client.supports_grounding
 
         base_meta: dict[str, Any] = {
-            "model": client.model_name,
-            "model_tier": tier.value,
+            "model": target.chain[0],
+            "model_tier": target.tier,
             "prompt": prompt,
             "negative_prompt": negative_prompt,
             "system_instruction": system_instruction,
@@ -267,11 +317,10 @@ class ImageEngine:
             grounding=grounding,
             base_meta=base_meta,
         )
-        prefix = "gen" if flash else tier.value
+        prefix = "gen" if flash else target.tier
         return await self._run(
             "image_generation",
-            client,
-            tier,
+            target,
             n,
             plan,
             output_path=output_path,
@@ -284,7 +333,7 @@ class ImageEngine:
     async def edit(
         self,
         *,
-        tier: ModelTier,
+        tier: ModelTier | str,
         instruction: str,
         source: InputImage,
         n: int = 1,
@@ -294,17 +343,18 @@ class ImageEngine:
     ) -> EngineResult:
         """Edit one source image; ``n`` requests run concurrently."""
         _check_count(n)
-        client = self.client_for(tier)
+        target = self._target(tier)
+        client = target.client
         cfg = client.gemini_config
-        flash = self._is_flash(tier)
+        flash = target.family == "flash"
         part = source.to_part()  # validates MIME before any call
 
         text = instruction if flash else instruction + EDIT_QUALITY_SUFFIX
         level = None if flash else self._thinking_value(cfg, thinking_level)
         config = {"thinking_level": level} if level else None
         base_meta: dict[str, Any] = {
-            "model": client.model_name,
-            "model_tier": tier.value,
+            "model": target.chain[0],
+            "model_tier": target.tier,
             "type": "edit",
             "instruction": instruction,
             "parent_file_id": source.file_id,
@@ -324,11 +374,10 @@ class ImageEngine:
             grounding=False,
             base_meta=base_meta,
         )
-        prefix = "edit" if flash else f"edit_{tier.value}"
+        prefix = "edit" if flash else f"edit_{target.tier}"
         return await self._run(
             "image_editing",
-            client,
-            tier,
+            target,
             n,
             plan,
             output_path=output_path,
@@ -343,8 +392,7 @@ class ImageEngine:
     async def _run(
         self,
         operation: str,
-        client: GeminiClient,
-        tier: ModelTier,
+        target: _Target,
         n: int,
         plan: _Plan,
         *,
@@ -356,17 +404,15 @@ class ImageEngine:
     ) -> EngineResult:
         op_id = self._progress_start(operation, n, prompt)
         try:
-            outcomes = await self._request_all(
-                n,
-                lambda: client.generate_images(
-                    plan.contents,
-                    plan.config,
-                    plan.aspect_ratio,
-                    system_instruction=plan.system_instruction,
-                    enable_grounding=plan.grounding,
-                ),
-            )
-            result = EngineResult(tier=tier, model_id=client.model_name, requested=n)
+            outcomes, model_id, warnings = await self._request_with_fallback(target, n, plan)
+            result = EngineResult(tier=target.tier, model_id=model_id, requested=n,
+                                  warnings=warnings)
+            base_meta = dict(plan.base_meta, model=model_id)
+            if model_id != target.chain[0]:
+                result.fallback_from = target.chain[0]
+                base_meta["fallback_from"] = target.chain[0]
+            if handle_params and "model_id" in handle_params:
+                handle_params = {**handle_params, "model_id": model_id}
             successes: list[tuple[int, list[bytes]]] = []
             for i, outcome in enumerate(outcomes, start=1):
                 if isinstance(outcome, Exception):
@@ -380,11 +426,11 @@ class ImageEngine:
             if not successes:
                 raise result.errors[0]
 
-            fmt = str(getattr(client.gemini_config, "default_image_format", "png"))
+            fmt = str(getattr(target.client.gemini_config, "default_image_format", "png"))
             result.images, decode_errors = await asyncio.to_thread(
                 self._persist_all,
                 successes,
-                plan.base_meta,
+                base_meta,
                 fmt,
                 output_path,
                 kind,
@@ -401,21 +447,62 @@ class ImageEngine:
         self._progress_end(op_id)
         return result
 
+    async def _request_with_fallback(
+        self, target: _Target, n: int, plan: _Plan
+    ) -> tuple[list[list[bytes] | BaseException], str, list[str]]:
+        """Send the ``n`` requests to the first usable candidate (design 7.3).
+
+        Returns the outcomes, the model ID that served them and warnings about any
+        fallback. A candidate is abandoned only when every request was answered
+        "model not found"; it is then marked unavailable for an hour. Any other
+        outcome is returned as is, and other errors never change a model's status.
+        An env-pinned ID is always tried and never falls back.
+        """
+        book = None if target.legacy else ModelStatusBook.for_store(self.store)
+        limiter = self._semaphore()
+        tried: list[str] = []
+        skipped: list[str] = []
+        for model_id in target.chain:
+            if not target.pinned_by and book is not None and _is_unavailable(book, model_id):
+                skipped.append(model_id)
+                continue
+            call = functools.partial(
+                target.client.generate_images,
+                plan.contents,
+                plan.config,
+                plan.aspect_ratio,
+                system_instruction=plan.system_instruction,
+                enable_grounding=plan.grounding,
+                model=None if target.legacy else model_id,
+                limiter=limiter,
+            )
+            outcomes = await self._request_all(n, call)
+            missing = [o for o in outcomes if isinstance(o, ModelNotFoundError)]
+            if target.legacy or not missing or len(missing) < len(outcomes):
+                if book is not None and any(not isinstance(o, BaseException) for o in outcomes):
+                    _record(book, model_id, available=True)
+                return outcomes, model_id, _fallback_warnings(target, model_id, tried, skipped)
+            tried.append(model_id)
+            logger.warning(f"Model {model_id} ({target.tier}) not found: {missing[0]}")
+            if book is not None:
+                _record(book, model_id, available=False, detail=str(missing[0])[:500])
+            if target.pinned_by:
+                break
+        raise ModelUnavailableError(
+            target.tier, tried, skipped=skipped, pinned_by=target.pinned_by
+        )
+
     async def _request_all(
         self, n: int, call: Callable[[], Awaitable[list[bytes]]]
     ) -> list[list[bytes] | BaseException]:
-        """Run ``n`` calls with at most ``max_concurrency`` in flight; results in call order.
+        """Run ``n`` calls concurrently; results in call order.
 
-        A failed call yields its exception in place. Cancelling the caller cancels
-        every call still running and waits for them to finish.
+        The shared ``max_concurrency`` limit is applied inside the client, around
+        each request only (not its backoff waits). A failed call yields its
+        exception in place. Cancelling the caller cancels every call still running
+        and waits for them to finish.
         """
-        semaphore = self._semaphore()
-
-        async def one() -> list[bytes]:
-            async with semaphore:
-                return await call()
-
-        tasks = [asyncio.ensure_future(one()) for _ in range(n)]
+        tasks = [asyncio.ensure_future(call()) for _ in range(n)]
         try:
             return list(await asyncio.gather(*tasks, return_exceptions=True))
         except asyncio.CancelledError:
@@ -603,6 +690,40 @@ class ImageEngine:
             self.progress.cancel_operation(op_id)
         else:
             self.progress.fail_operation(op_id, str(error))
+
+
+def _fallback_warnings(
+    target: _Target, used: str, tried: list[str], skipped: list[str]
+) -> list[str]:
+    """Say why ``used`` served the call instead of the chain's first ID; nothing if it did not."""
+    if used == target.chain[0]:
+        return []
+    reasons = []
+    if skipped:
+        reasons.append(f"{', '.join(skipped)} marked unavailable within the last hour")
+    if tried:
+        reasons.append(f"{', '.join(tried)} answered 'model not found'")
+    return [
+        f"Model fallback for tier {target.tier!r}: used {used} instead of "
+        f"{target.chain[0]} ({'; '.join(reasons)})."
+    ]
+
+
+def _is_unavailable(book: ModelStatusBook, model_id: str) -> bool:
+    """Status lookup; an unreadable store counts as "not marked", so the call goes ahead."""
+    try:
+        return book.is_unavailable(model_id)
+    except Exception as e:
+        logger.warning(f"Could not read the status of model {model_id}: {e}")
+        return False
+
+
+def _record(book: ModelStatusBook, model_id: str, **kwargs: Any) -> None:
+    """Write a model status; a store failure never fails the generation call."""
+    try:
+        book.record_call(model_id, **kwargs)
+    except Exception as e:
+        logger.warning(f"Could not record the status of model {model_id}: {e}")
 
 
 def _check_count(n: int) -> None:

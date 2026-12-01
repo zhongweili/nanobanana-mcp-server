@@ -87,6 +87,7 @@ def server_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
             "NANOBANANA_FLASH_MODEL": "",
             "NANOBANANA_PRO_MODEL": "",
             "NANOBANANA_NB2_MODEL": "",
+            "NANOBANANA_MODELS_FILE": "",
             # Server and output.
             "FASTMCP_TRANSPORT": "stdio",
             "FASTMCP_HOST": "127.0.0.1",

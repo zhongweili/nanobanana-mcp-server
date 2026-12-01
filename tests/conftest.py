@@ -4,6 +4,24 @@ import warnings
 
 import pytest
 
+# Model registry inputs (design 7.2). Pinned to "no override" for every test, so
+# neither the host shell nor a repo .env (load_dotenv never overrides a variable
+# that exists, even as "") changes the registry, the tools/list snapshot, or
+# which model a test calls. Tests that need an override set it themselves.
+_MODEL_REGISTRY_ENV = (
+    "NANOBANANA_MODELS_FILE",
+    "NANOBANANA_MODEL",
+    "NANOBANANA_NB2_MODEL",
+    "NANOBANANA_PRO_MODEL",
+    "NANOBANANA_FLASH_MODEL",
+)
+
+
+@pytest.fixture(autouse=True)
+def _hermetic_model_registry_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _MODEL_REGISTRY_ENV:
+        monkeypatch.setenv(name, "")
+
 
 def _ignore_third_party_py315_deprecations() -> None:
     """Ignore google-genai's use of typing._UnionGenericAlias.

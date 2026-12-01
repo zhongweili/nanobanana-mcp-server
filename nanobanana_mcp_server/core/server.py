@@ -11,6 +11,7 @@ from ..config.settings import ServerConfig
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Callable
 
+    from ..models import ModelRegistry
     from ..services import AppServices
 
 # SEP-2549 cache hints, for list/discovery results only. Those depend only on
@@ -38,6 +39,9 @@ class NanoBananaMCP:
         # Built once by the app factory; the lifespan opens and closes what needs it.
         # May be assigned later (tests), as long as it is before a session starts.
         self.services = services
+        # The model registry fixes generate_image's model_tier enum for this
+        # deployment (design 7.2); loading it reads files and env, no network.
+        self.registry = self._load_registry(services)
 
         # Initialize FastMCP server
         self.server = FastMCP(
@@ -62,6 +66,14 @@ class NanoBananaMCP:
         self._register_tools()
         self._register_resources()
         self._register_prompts()
+
+    @staticmethod
+    def _load_registry(services: "AppServices | None") -> "ModelRegistry":
+        from ..models import load_registry
+
+        if services is not None:
+            return services.model_registry()
+        return load_registry()
 
     @contextlib.asynccontextmanager
     async def _lifespan(self, _server: FastMCP) -> "AsyncIterator[dict[str, Any]]":
@@ -98,12 +110,15 @@ class NanoBananaMCP:
         deterministic tools/list, so the order is fixed here by name.
         """
         from ..tools.generate_image import register_generate_image_tool
+        from ..tools.list_models import register_list_models_tool
         from ..tools.maintenance import register_maintenance_tool
         from ..tools.output_stats import register_output_stats_tool
         from ..tools.upload_file import register_upload_file_tool
 
+        tiers = self.registry.tier_names()
         registrations: dict[str, Callable[[FastMCP], None]] = {
-            "generate_image": register_generate_image_tool,
+            "generate_image": lambda server: register_generate_image_tool(server, tiers),
+            "list_models": register_list_models_tool,
             "maintenance": register_maintenance_tool,
             "show_output_stats": register_output_stats_tool,
             "upload_file": register_upload_file_tool,
@@ -115,6 +130,7 @@ class NanoBananaMCP:
         """Register all resources with the server."""
         from ..resources.file_metadata import register_file_metadata_resource
         from ..resources.image_handles import register_image_resources
+        from ..resources.models import register_models_resource
         from ..resources.operation_status import register_operation_status_resources
         from ..resources.template_catalog import register_template_catalog_resource
 
@@ -122,6 +138,7 @@ class NanoBananaMCP:
         register_template_catalog_resource(self.server)
         register_operation_status_resources(self.server)
         register_image_resources(self.server)
+        register_models_resource(self.server)
 
     def _register_prompts(self):
         """Register all prompts with the server."""
