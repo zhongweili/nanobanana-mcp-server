@@ -7,8 +7,10 @@ from ..config.constants import SUPPORTED_IMAGE_TYPES
 from ..core.exceptions import ImageProcessingError, ValidationError
 
 
-def validate_image_format(mime_type: str) -> bool:
-    """Validate that the MIME type is supported."""
+def validate_image_format(mime_type: str | None) -> bool:
+    """Validate that the MIME type is supported. ``None`` or empty is unsupported."""
+    if not isinstance(mime_type, str) or not mime_type:
+        return False
     return mime_type.lower() in SUPPORTED_IMAGE_TYPES
 
 

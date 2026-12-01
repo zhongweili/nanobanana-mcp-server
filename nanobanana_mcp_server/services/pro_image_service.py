@@ -199,7 +199,7 @@ class ProImageService:
                         }
 
                         # Save to output_path when given, otherwise to IMAGE_OUTPUT_DIR
-                        if output_path or self.output_dir:
+                        if output_path or (use_storage and self.output_dir):
                             timestamp = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
                             image_hash = hashlib.md5(
                                 image_bytes, usedforsecurity=False
@@ -426,7 +426,7 @@ class ProImageService:
                     "edit_index": edit_index,
                 }
 
-                if output_path or self.output_dir:
+                if output_path or (use_storage and self.output_dir):
                     timestamp = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
                     image_hash = hashlib.md5(image_bytes, usedforsecurity=False).hexdigest()[:8]
                     default_filename = (

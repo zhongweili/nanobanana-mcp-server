@@ -208,7 +208,7 @@ class ImageService:
                 progress.update(10, "Validating input image...")
 
                 # Validate and prepare image
-                if not validate_image_format(mime_type):
+                if not mime_type or not validate_image_format(mime_type):
                     raise ValidationError(f"Unsupported image format: {mime_type}")
 
                 progress.update(20, "Preparing edit request...")

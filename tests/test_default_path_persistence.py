@@ -199,3 +199,48 @@ def test_storage_service_store_still_works(tmp_path: Path) -> None:
     info = storage.store_image(_png_bytes(), "image/png")
     assert os.path.isfile(info.full_path)
     assert storage.get_thumbnail_base64(info.id)
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        ProImageConfig(model_name="gemini-3-pro-image"),
+        NanoBanana2Config(model_name="gemini-3.1-flash-image"),
+    ],
+    ids=["pro", "nb2"],
+)
+def test_use_storage_false_returns_in_memory_without_writing(tmp_path: Path, config) -> None:
+    import base64
+
+    out_dir = tmp_path / "out"
+    temp_dir = out_dir / "temp_images"
+    service, storage = _service(config, out_dir, temp_dir)
+
+    images, metadata = service.generate_images(prompt="a banana", n=1, use_storage=False)
+    assert len(images) == 1
+    assert "full_path" not in metadata[0]
+
+    images, metadata = service.edit_images(
+        instruction="make it blue",
+        base_image_b64=base64.b64encode(_png_bytes()).decode(),
+        mime_type="image/png",
+        use_storage=False,
+    )
+    assert len(images) == 1
+    assert "full_path" not in metadata[0]
+
+    assert not out_dir.exists()
+    assert storage.image_registry == {}
+
+
+def test_use_storage_false_still_honours_explicit_output_path(tmp_path: Path) -> None:
+    out_dir = tmp_path / "out"
+    target = tmp_path / "elsewhere" / "pic.png"
+    service, _ = _service(ProImageConfig(), out_dir, out_dir / "temp_images")
+
+    _, metadata = service.generate_images(
+        prompt="a banana", output_path=str(target), use_storage=False
+    )
+
+    assert target.is_file()
+    assert metadata[0]["output_path_used"] is True

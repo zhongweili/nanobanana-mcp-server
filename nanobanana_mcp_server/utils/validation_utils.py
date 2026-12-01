@@ -337,8 +337,13 @@ def _check_output_path(output_path: str) -> tuple[Path, bool]:
             neither a directory (existing, or written with a trailing path
             separator) nor a path with an image extension.
     """
-    expanded = os.path.expanduser(output_path)
-    resolved = Path(expanded).resolve()
+    try:
+        expanded = os.path.expanduser(output_path)
+        resolved = Path(expanded).resolve()
+    except (RuntimeError, ValueError, OSError) as exc:
+        # Symlink loops raise RuntimeError (OSError on newer Pythons); an
+        # embedded NUL byte raises ValueError.
+        raise ValidationError(f"output_path cannot be resolved: {output_path!r} ({exc})") from exc
     _reject_system_dir(resolved)
 
     ends_with_separator = expanded.endswith("/") or expanded.endswith(os.sep)
@@ -423,9 +428,26 @@ def resolve_output_path(
 
     # For multiple images, append index to filename
     if image_index > 1:
-        return str(resolved.parent / f"{resolved.stem}_{image_index}{resolved.suffix}")
+        return _check_indexed_path(
+            resolved.parent / f"{resolved.stem}_{image_index}{resolved.suffix}"
+        )
 
     return str(resolved)
+
+
+def _check_indexed_path(indexed: Path) -> str:
+    """Validate a filename derived from output_path for the 2nd..nth image.
+
+    The caller named only the base file, so the derived name gets the same real
+    path checks and must also not be a symbolic link (a planted ``out_2.png``
+    link would otherwise redirect the write) or an existing directory.
+    """
+    if indexed.is_symlink():
+        raise ValidationError(f"Derived output path is a symbolic link: {indexed}")
+    checked, is_directory = _check_output_path(str(indexed))
+    if is_directory:
+        raise ValidationError(f"Derived output path is an existing directory: {indexed}")
+    return str(checked)
 
 
 def validate_output_path(output_path: str | None) -> None:

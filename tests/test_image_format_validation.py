@@ -33,6 +33,8 @@ def test_validate_image_format_returns_bool() -> None:
     assert validate_image_format("IMAGE/JPEG") is True
     assert validate_image_format("image/bmp") is False
     assert validate_image_format("text/plain") is False
+    assert validate_image_format(None) is False
+    assert validate_image_format("") is False
 
 
 @pytest.mark.parametrize("mime_type", ["image/bmp", "application/pdf", "", None])
@@ -53,21 +55,23 @@ def test_pro_edit_rejects_unsupported_file_data_mime() -> None:
     client.generate_content.assert_not_called()
 
 
-def test_file_image_service_edit_rejects_unsupported_mime(tmp_path) -> None:
+@pytest.mark.parametrize("mime_type", ["image/bmp", "", None])
+def test_file_image_service_edit_rejects_unsupported_mime(tmp_path, mime_type) -> None:
     client = MagicMock()
     service = FileImageService(
         client, GeminiConfig(), ServerConfig(gemini_api_key="k", image_output_dir=str(tmp_path))
     )
-    with pytest.raises(ValidationError, match="image/bmp"):
-        service.edit_image("x", _b64_png(), mime_type="image/bmp")
+    with pytest.raises(ValidationError, match="Unsupported image format"):
+        service.edit_image("x", _b64_png(), mime_type=mime_type)
     client.generate_content.assert_not_called()
 
 
-def test_image_service_edit_rejects_unsupported_mime() -> None:
+@pytest.mark.parametrize("mime_type", ["image/bmp", "", None])
+def test_image_service_edit_rejects_unsupported_mime(mime_type) -> None:
     client = MagicMock()
     service = ImageService(client, GeminiConfig())
-    with pytest.raises(ValidationError, match="image/bmp"):
-        service.edit_image("x", _b64_png(), mime_type="image/bmp")
+    with pytest.raises(ValidationError, match="Unsupported image format"):
+        service.edit_image("x", _b64_png(), mime_type=mime_type)
     client.generate_content.assert_not_called()
 
 

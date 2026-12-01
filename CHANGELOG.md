@@ -14,7 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **`output_path` system-directory check**: The check now runs on the real path, after expanding `~` and resolving symlinks and `..`, and compares whole path components without regard to case. It now works on macOS, where `/etc` resolves to `/private/etc` and the old check never matched; `/System`, `/private/etc` and `/private/var/log` are also blocked. A symlink pointing into a system directory, or an image-named symlink pointing at a non-image file, is rejected.
-- **Image format check**: Edit paths now reject unsupported input MIME types (for example `image/bmp`) before calling Gemini. The check existed but its result was ignored everywhere.
+- **Multi-image `output_path` names**: With `n > 1`, the derived names for the second and later images (`out_2.png`, `out_3.png`, ...) get the same checks as `output_path`. A derived name that is already a symlink or a directory is rejected, so a planted `out_2.png` link can no longer redirect the write. A path that cannot be resolved (a symlink loop, or an embedded NUL byte) is reported as a validation error instead of an internal error.
+- **Image format check**: Edit paths now reject unsupported input MIME types (for example `image/bmp`) before calling Gemini. The check existed but its result was ignored everywhere. A missing MIME type is rejected the same way instead of crashing.
+- **`use_storage=False` on NB2 and Pro**: Without `output_path`, `use_storage=False` again returns images in memory without writing to `IMAGE_OUTPUT_DIR`. The tools always pass `use_storage=True`, so tool behaviour is unchanged.
 - **Tool annotations**: `generate_image` is no longer marked read-only (it writes files and uploads to Gemini). `maintenance` is marked destructive (it deletes files and database rows). `upload_file` is marked non-destructive.
 - **Version metadata**: `server.json` and `fastmcp.json` now carry the package version instead of `0.2.0` and `0.1.0`.
 

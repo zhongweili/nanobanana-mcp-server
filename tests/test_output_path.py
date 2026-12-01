@@ -475,3 +475,60 @@ class TestOutputPathBoundaries:
 
 # Mark all tests as unit tests
 pytestmark = pytest.mark.unit
+
+
+class TestDerivedIndexedPath:
+    """Names derived for the 2nd..nth image get the same real path checks."""
+
+    def test_plain_derived_name_passes(self, tmp_path):
+        result = resolve_output_path(str(tmp_path / "out.png"), "/default", "gen.png", 2)
+        assert result == str(tmp_path.resolve() / "out_2.png")
+
+    def test_derived_symlink_to_system_dir_rejected(self, tmp_path):
+        (tmp_path / "out_2.png").symlink_to("/etc/hosts")
+        with pytest.raises(ValidationError):
+            resolve_output_path(str(tmp_path / "out.png"), "/default", "gen.png", 2)
+
+    def test_derived_symlink_to_user_file_rejected(self, tmp_path):
+        target = tmp_path / "precious.png"
+        target.write_bytes(b"keep me")
+        (tmp_path / "out_3.png").symlink_to(target)
+        with pytest.raises(ValidationError, match="symbolic link"):
+            resolve_output_path(str(tmp_path / "out.png"), "/default", "gen.png", 3)
+        assert target.read_bytes() == b"keep me"
+
+    def test_derived_dangling_symlink_rejected(self, tmp_path):
+        (tmp_path / "out_2.png").symlink_to(tmp_path / "missing.png")
+        with pytest.raises(ValidationError, match="symbolic link"):
+            resolve_output_path(str(tmp_path / "out.png"), "/default", "gen.png", 2)
+
+    def test_derived_existing_directory_rejected(self, tmp_path):
+        (tmp_path / "out_2.png").mkdir()
+        with pytest.raises(ValidationError, match="existing directory"):
+            resolve_output_path(str(tmp_path / "out.png"), "/default", "gen.png", 2)
+
+    def test_first_index_unaffected_by_derived_symlink(self, tmp_path):
+        (tmp_path / "out_2.png").symlink_to("/etc/hosts")
+        result = resolve_output_path(str(tmp_path / "out.png"), "/default", "gen.png", 1)
+        assert result == str(tmp_path.resolve() / "out.png")
+
+
+class TestUnresolvablePaths:
+    """Paths that cannot be resolved raise ValidationError, not a raw error."""
+
+    def test_symlink_loop_raises_validation_error(self, tmp_path):
+        a = tmp_path / "loop_a.png"
+        b = tmp_path / "loop_b.png"
+        a.symlink_to(b)
+        b.symlink_to(a)
+        with pytest.raises(ValidationError, match="cannot be resolved"):
+            validate_output_path(str(a))
+        with pytest.raises(ValidationError, match="cannot be resolved"):
+            resolve_output_path(str(a), "/default", "gen.png")
+
+    def test_embedded_nul_byte_raises_validation_error(self, tmp_path):
+        bad = str(tmp_path / "bad\x00name.png")
+        with pytest.raises(ValidationError, match="cannot be resolved"):
+            validate_output_path(bad)
+        with pytest.raises(ValidationError, match="cannot be resolved"):
+            resolve_output_path(bad, "/default", "gen.png")
