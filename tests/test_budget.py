@@ -376,6 +376,98 @@ async def test_staying_below_80_percent_does_not_ask(tmp_path: Path, store: Imag
     assert result.is_error is False and len(models.calls) == 1
 
 
+# --- a MRTR answer is final, whatever changed meanwhile (R-T-P11-009 P1-1) ---------------------
+
+
+class ChangingUser:
+    """Answers the confirmation after something changed the ledger or the clock meanwhile."""
+
+    def __init__(self, models: FakeModels, answer: str, change: Any) -> None:
+        self.models, self.answer, self.change = models, answer, change
+        self.asked = 0
+
+    async def __call__(self, message: str, response_type: Any, params: Any, context: Any) -> Any:
+        from fastmcp.client.elicitation import ElicitResult
+
+        self.asked += 1
+        assert self.models.calls == []
+        self.change()
+        if self.answer == "accept":
+            return {"confirm": True}
+        if self.answer == "unchecked":
+            return {"confirm": False}
+        return ElicitResult(action=self.answer)
+
+
+def concurrent_spend(store: ImageStore) -> Any:
+    return lambda: book(store, 0.1)  # another call pushed the day past 80 % meanwhile
+
+
+def past_midnight(clock: Clock) -> Any:
+    def change() -> None:
+        clock.now = datetime(2026, 12, 2, 0, 0, 5, tzinfo=UTC)  # the day reset meanwhile
+    return change
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", ["decline", "cancel", "unchecked"])
+@pytest.mark.parametrize("change", ["concurrent_spend", "past_midnight"])
+async def test_mrtr_decline_after_the_state_changed_never_calls_gemini(
+    tmp_path: Path, store: ImageStore, clock: Clock, answer: str, change: str
+) -> None:
+    clock.now = datetime(2026, 12, 1, 23, 59, 55, tzinfo=UTC)
+    book(store, 7.95)
+    server, _, models = guarded(tmp_path, store, policy(DAY10, confirm=0.5))
+    before = total(store)
+    user = ChangingUser(models, answer,
+                        concurrent_spend(store) if change == "concurrent_spend"
+                        else past_midnight(clock))
+    result = await call(server, {"prompt": "x", "preview": "none"}, elicitation_handler=user)
+    err = error_of(result)
+    assert err["code"] == "spend_declined"
+    assert user.asked == 1 and models.calls == []
+    expected = before + (0.1 if change == "concurrent_spend" else 0.0)
+    assert total(store) == pytest.approx(expected)  # no reservation left behind
+    rows = store.state._conn.execute("SELECT COUNT(*) FROM spend_ledger").fetchone()[0]
+    assert rows == (2 if change == "concurrent_spend" else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["concurrent_spend", "past_midnight"])
+async def test_mrtr_accept_after_the_state_changed_runs_once_confirmed(
+    tmp_path: Path, store: ImageStore, clock: Clock, change: str
+) -> None:
+    clock.now = datetime(2026, 12, 1, 23, 59, 55, tzinfo=UTC)
+    book(store, 7.95)
+    server, _, models = guarded(tmp_path, store, policy(DAY10, confirm=0.5))
+    user = ChangingUser(models, "accept",
+                        concurrent_spend(store) if change == "concurrent_spend"
+                        else past_midnight(clock))
+    result = await call(server, {"prompt": "x", "preview": "none"}, elicitation_handler=user)
+    assert result.is_error is False, result.content
+    assert result.structured_content["cost"]["confirmed"] is True
+    assert user.asked == 1 and len(models.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_remote_global_cap_crossing_80_percent_is_the_one_shown(
+    tmp_path: Path, store: ImageStore
+) -> None:
+    # R-T-P11-009 P3-1: alice is at $3.50 of her $5 (70 %), everyone at $7.95 of
+    # the global $10; the global cap is the one this call takes past 80 %.
+    remote = replace(BudgetPolicy.from_env("remote", {"NANOBANANA_BUDGET_TZ": "UTC"}),
+                     rate_per_minute=0)
+    book(store, 3.5)  # the caller (local owner)
+    book(store, 4.45, owner="bob")
+    server, _, models = guarded(tmp_path, store, remote)
+    err = error_of(await call(server, {"prompt": "x", "preview": "none"}))
+    assert err["code"] == "confirmation_required"
+    assert err["details"] == {"estimated_cost_usd": 0.067, "reason": "daily_limit_80_percent",
+                              "spent_today_usd": 7.95, "daily_limit_usd": 10.0}
+    assert "Spent today: $7.95 of the $10.00 daily limit." in err["message"]
+    assert models.calls == []
+
+
 # --- concurrency -------------------------------------------------------------------------------
 
 
@@ -553,6 +645,42 @@ async def test_rate_limit_is_per_caller_and_off_at_zero() -> None:
     limit["n"] = 0
     owner["name"] = "alice"
     assert await middleware.on_call_tool(Ctx("generate_image"), ok) == "ran"
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_window_slides_after_60_seconds() -> None:
+    # R-T-P11-009 P3-3: an injected monotonic clock; the slot frees 60 s after use.
+    now = {"t": 1000.0}
+    middleware = GenerationRateLimit(lambda ctx: 2, owner_of=lambda ctx: "alice",
+                                     clock=lambda: now["t"])
+
+    class Ctx:
+        def __init__(self) -> None:
+            from types import SimpleNamespace
+
+            self.message = SimpleNamespace(name="generate_image")
+            self.fastmcp_context = None
+
+    async def ok(context: Any) -> str:
+        return "ran"
+
+    async def run() -> bool:
+        return await middleware.on_call_tool(Ctx(), ok) == "ran"
+
+    assert await run()  # t=1000
+    now["t"] = 1030.0
+    assert await run()  # t=1030: window full
+    assert not await run()
+    now["t"] = 1059.9
+    assert not await run()  # the first call is still inside the last 60 s
+    now["t"] = 1060.0
+    assert await run()  # t=1000 left the window
+    assert not await run()  # 1030 and 1060 fill it again
+    now["t"] = 1090.0
+    assert await run()  # 1030 left
+    now["t"] = 1200.0
+    assert await run() and await run()  # everything expired
+    assert not await run()
 
 
 @pytest.mark.asyncio

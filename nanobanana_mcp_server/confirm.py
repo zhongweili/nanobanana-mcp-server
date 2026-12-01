@@ -28,6 +28,7 @@ import asyncio
 from dataclasses import dataclass
 import json
 import logging
+import math
 from typing import TYPE_CHECKING, Any, Final
 
 from mcp.types import ElicitRequest, ElicitRequestFormParams, InputRequiredResult
@@ -45,7 +46,7 @@ from .budget import (
 from .core.exceptions import ToolCallError
 
 if TYPE_CHECKING:
-    from .budget import SpendCheck
+    from .budget import LimitStatus, SpendCheck
     from .engine import EngineResult
     from .models import TierSpec
     from .services import AppServices
@@ -252,13 +253,16 @@ class SpendGate:
 
 
 def _quote(tool: str, spec: TierSpec, resolution: str | None, n: int, estimated: float,
-           reason: str, check: SpendCheck | None) -> Quote:
+           reason: str, check: SpendCheck | None,
+           shown: LimitStatus | None = None) -> Quote:
     verb = "Generate" if tool == "generate_image" else "Edit into"
     noun = "image" if n == 1 else "images"
     res = (resolution or "1k").upper()
     message = (f"{verb} {n} {res} {noun} with {spec.display_name}: estimated cost about "
                f"${estimated:.2f}.")
-    today = check.today() if check is not None else None
+    # ``shown``: the daily cap whose 80 % mark this call crosses, when that is the
+    # reason to ask; otherwise the tightest daily cap.
+    today = shown if shown is not None else (check.today() if check is not None else None)
     if today is not None:
         message += (f" Spent today: ${today.spent_usd:.2f} of the ${today.limit.usd:.2f} "
                     "daily limit.")
@@ -284,6 +288,14 @@ async def open_spend_gate(
     ``InputRequiredResult`` to hand back. Raises ``budget_exceeded``,
     ``confirmation_required``, ``spend_declined`` or ``invalid_argument``.
     """
+    if approved_cost_usd is not None and (
+            isinstance(approved_cost_usd, bool) or not isinstance(approved_cost_usd, int | float)
+            or not math.isfinite(approved_cost_usd) or approved_cost_usd < 0):
+        raise ToolCallError(
+            "invalid_argument",
+            "approved_cost_usd must be a finite number >= 0 (the amount in USD the user "
+            "agreed to); nothing was sent to Gemini.",
+            details={"approved_cost_usd": repr(approved_cost_usd)})
     unit = unit_price(spec, resolution)
     gate = SpendGate(unit_usd=unit, n=n)
     policy = services.budget
@@ -314,17 +326,25 @@ async def open_spend_gate(
             raise budget_exceeded(over, estimated)
 
     reason = None
+    crossing = check.first_crossing() if check is not None else None
     if approved_cost_usd is not None and approved_cost_usd + EPSILON < estimated:
         reason = "above_approved_cost"
     elif policy.confirm_above_usd is not None and estimated > policy.confirm_above_usd + EPSILON:
         reason = "above_confirm_threshold"
-    elif check is not None and check.first_crossing() is not None:
+    elif crossing is not None:
         reason = "daily_limit_80_percent"
 
-    if reason is not None:
+    # A MRTR retry carrying the user's answer is always settled by that answer,
+    # even if the spend no longer needs a confirmation (a concurrent call moved
+    # the 80 % mark, midnight reset the day, or the parameters changed): a
+    # decline or cancel must never turn into a call to Gemini.
+    answered = is_modern(ctx) and CONFIRM_KEY in (getattr(ctx, "input_responses", None) or {})
+    if reason is not None or answered:
         approved = approved_cost_usd is not None and approved_cost_usd + EPSILON >= estimated
-        if not approved:
-            quote = _quote(tool, spec, resolution, n, estimated, reason, check)
+        if answered or not approved:
+            quote = _quote(tool, spec, resolution, n, estimated,
+                           reason or "confirmation_response", check,
+                           shown=crossing if reason == "daily_limit_80_percent" else None)
             asked = await confirm_spend(ctx, quote)
             if asked is not None:
                 return asked

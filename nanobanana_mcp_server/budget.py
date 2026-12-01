@@ -31,15 +31,16 @@ limit off; anything that is not a number >= 0 stops the server at startup.
 
 from __future__ import annotations
 
+from collections import deque
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, tzinfo
 import logging
 import os
+import time
 from typing import TYPE_CHECKING, Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from fastmcp.server.middleware.middleware import Middleware
-from fastmcp.server.middleware.rate_limiting import SlidingWindowRateLimiter
 
 from .core.exceptions import ConfigurationError, ToolCallError
 from .store import LOCAL_OWNER, format_ts
@@ -358,10 +359,28 @@ class GenerationRateLimit(Middleware):
     """
 
     def __init__(self, per_minute: Callable[[Any], int],
-                 owner_of: Callable[[Any], str] = caller_owner) -> None:
+                 owner_of: Callable[[Any], str] = caller_owner,
+                 clock: Callable[[], float] = time.monotonic) -> None:
         self._per_minute = per_minute
         self._owner_of = owner_of
-        self._limiters: dict[tuple[str, int], SlidingWindowRateLimiter] = {}
+        self._clock = clock
+        self._windows: dict[tuple[str, int], deque[float]] = {}
+
+    def _allowed(self, key: tuple[str, int], limit: int) -> bool:
+        """Count this call in the caller's last-60-seconds window, if there is room.
+
+        Synchronous (no await between the read and the append), so concurrent
+        calls on the event loop cannot both take the last slot.
+        """
+        now = self._clock()
+        window = self._windows.setdefault(key, deque())
+        cutoff = now - RATE_WINDOW_SECONDS
+        while window and window[0] <= cutoff:
+            window.popleft()
+        if len(window) >= limit:
+            return False
+        window.append(now)
+        return True
 
     async def on_call_tool(
         self,
@@ -375,11 +394,7 @@ class GenerationRateLimit(Middleware):
         if limit <= 0:
             return await call_next(context)
         owner = self._owner_of(ctx)
-        limiter = self._limiters.get((owner, limit))
-        if limiter is None:
-            limiter = self._limiters[(owner, limit)] = SlidingWindowRateLimiter(
-                limit, RATE_WINDOW_SECONDS)
-        if not await limiter.is_allowed():
+        if not self._allowed((owner, limit), limit):
             from .tools.image_common import error_result
 
             logger.info("Rate limit: %s over %d generation calls/min", owner, limit)

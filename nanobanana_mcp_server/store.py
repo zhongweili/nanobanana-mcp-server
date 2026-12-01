@@ -885,13 +885,24 @@ class ImageStore:
         return removed
 
     def _delete_record(self, rec: ImageRecord) -> None:
+        # The row delete and the shared-file check run in one BEGIN IMMEDIATE
+        # transaction (like ``_delete_handle``), so no other process can add or
+        # drop a row pointing at the same file in between.
         with self.state.lock:
-            if not self.state.delete_image(rec.image_id):
-                return  # already gone (another process or a concurrent delete)
-            # Another live row may share the file (never the case today, but cheap
-            # to guard); only then would deleting it break a valid handle.
-            if self.state.count_other_refs(rec.storage_key, rec.image_id) == 0:
-                self.blobs.delete(rec.storage_key)
+            self.state.begin_immediate()
+            try:
+                if not self.state.delete_image(rec.image_id):
+                    self.state.rollback()
+                    return  # already gone (another process or a concurrent delete)
+                # Another live row may share the file (never the case today, but cheap
+                # to guard); only then would deleting it break a valid handle.
+                if self.state.count_other_refs(rec.storage_key, rec.image_id) == 0:
+                    self.blobs.delete(rec.storage_key)
+                self.state.commit()
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    self.state.rollback()
+                raise
         if own_thumb_key(rec):
             self.blobs.delete_thumb(rec.thumb_key)
 

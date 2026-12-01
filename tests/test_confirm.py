@@ -366,3 +366,143 @@ def test_capability_probes_tolerate_missing_context() -> None:
     url_only = SimpleNamespace(session=SimpleNamespace(client_capabilities=SimpleNamespace(
         elicitation=SimpleNamespace(form=None, url=object()))))
     assert client_can_elicit(url_only) is False
+
+
+# --- the spend gate settles every MRTR answer (R-T-P11-009 P1-1) and approved_cost_usd ---------
+
+
+def gate_services(tmp_path: Path, store: ImageStore) -> Any:
+    _, services = tool_app(tmp_path, store=store, models=FakeModels())
+    services.budget = POLICY
+    return services
+
+
+def nb2() -> Any:
+    from nanobanana_mcp_server.models import load_registry
+
+    return load_registry({}).get("nb2")
+
+
+@pytest.mark.parametrize("answer", [
+    WireElicitResult(action="decline"),
+    WireElicitResult(action="cancel"),
+    WireElicitResult(action="accept", content={"confirm": False}),
+])
+async def test_gate_honours_a_decline_even_when_no_confirmation_is_needed_any_more(
+    tmp_path: Path, store: ImageStore, answer: Any
+) -> None:
+    # A cheap call ($0.067, nothing to confirm now) retried with the user's "no".
+    services = gate_services(tmp_path, store)
+    ctx = modern_ctx(answer=answer, state={"v": 1, "tool": "generate_image",
+                                           "quoted_usd": 0.067})
+    from nanobanana_mcp_server.confirm import open_spend_gate
+
+    with pytest.raises(ToolCallError) as e:
+        await open_spend_gate(ctx, services, tool="generate_image", spec=nb2(),
+                              resolution="1k", n=1, approved_cost_usd=None)
+    assert e.value.code == "spend_declined"
+    assert ledger_total(store) == 0
+
+
+async def test_gate_rejects_a_retry_whose_parameters_changed_under_an_accept(
+    tmp_path: Path, store: ImageStore
+) -> None:
+    # Confirmed $0.96, retried as a cheap call that would not ask by itself.
+    services = gate_services(tmp_path, store)
+    ctx = modern_ctx(answer=ACCEPT, state={"v": 1, "tool": "generate_image",
+                                           "quoted_usd": 0.96})
+    from nanobanana_mcp_server.confirm import open_spend_gate
+
+    with pytest.raises(ToolCallError) as e:
+        await open_spend_gate(ctx, services, tool="generate_image", spec=nb2(),
+                              resolution="1k", n=1, approved_cost_usd=None)
+    assert e.value.code == "invalid_argument"
+    assert ledger_total(store) == 0
+
+
+async def test_gate_answer_without_state_asks_again_instead_of_passing(
+    tmp_path: Path, store: ImageStore
+) -> None:
+    services = gate_services(tmp_path, store)
+    ctx = modern_ctx(answer=WireElicitResult(action="decline"), caps=ELICIT_CAPS)
+    from nanobanana_mcp_server.confirm import open_spend_gate
+
+    asked = await open_spend_gate(ctx, services, tool="generate_image", spec=nb2(),
+                                  resolution="1k", n=1, approved_cost_usd=None)
+    assert isinstance(asked, InputRequiredResult)
+    assert ledger_total(store) == 0
+
+
+async def test_gate_accepted_answer_still_confirms_a_call_that_needs_none_now(
+    tmp_path: Path, store: ImageStore
+) -> None:
+    services = gate_services(tmp_path, store)
+    ctx = modern_ctx(answer=ACCEPT, state={"v": 1, "tool": "generate_image",
+                                           "quoted_usd": 0.067})
+    from nanobanana_mcp_server.confirm import SpendGate, open_spend_gate
+
+    gate = await open_spend_gate(ctx, services, tool="generate_image", spec=nb2(),
+                                 resolution="1k", n=1, approved_cost_usd=None)
+    assert isinstance(gate, SpendGate) and gate.confirmed is True
+    gate.refund()
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan"), -1.0, -0.01])
+async def test_gate_rejects_non_finite_or_negative_approved_cost(
+    tmp_path: Path, store: ImageStore, value: float
+) -> None:
+    services = gate_services(tmp_path, store)
+    from nanobanana_mcp_server.confirm import open_spend_gate
+
+    with pytest.raises(ToolCallError) as e:
+        await open_spend_gate(None, services, tool="generate_image", spec=nb2(),
+                              resolution="1k", n=1, approved_cost_usd=value)
+    assert e.value.code == "invalid_argument"
+    assert ledger_total(store) == 0
+
+
+async def test_gate_rejects_bad_approved_cost_even_without_a_spend_guard(
+    tmp_path: Path, store: ImageStore
+) -> None:
+    _, services = tool_app(tmp_path, store=store, models=FakeModels())
+    assert services.budget is None
+    from nanobanana_mcp_server.confirm import open_spend_gate
+
+    with pytest.raises(ToolCallError, match="finite"):
+        await open_spend_gate(None, services, tool="generate_image", spec=nb2(),
+                              resolution="1k", n=1, approved_cost_usd=float("inf"))
+
+
+@pytest.mark.parametrize("value", ["inf", "Infinity", "1e999", "-inf", "nan", -1])
+@pytest.mark.parametrize("tool", ["generate_image", "edit_image"])
+async def test_tools_reject_non_finite_or_negative_approved_cost(
+    server: Any, models: FakeModels, store: ImageStore, value: Any, tool: str
+) -> None:
+    async with Client(server, mode=MODERN) as client:
+        if tool == "edit_image":
+            first = await client.call_tool("generate_image", {"prompt": "x", "preview": "none"})
+            args: dict[str, Any] = {"image": first.structured_content["images"][0]["image_id"],
+                                    "instruction": "y"}
+        else:
+            args = {"prompt": "x"}
+        before_calls = len(models.calls)
+        before_rows = store.state._conn.execute("SELECT COUNT(*) FROM images").fetchone()[0]
+        before_spend = ledger_total(store)
+        result = await client.call_tool(tool, {**args, "preview": "none",
+                                               "approved_cost_usd": value},
+                                        raise_on_error=False)
+    assert result.is_error
+    text = result.content[0].text
+    if isinstance(value, str) and value.lstrip("-").lower() in {"inf", "infinity", "1e999"} \
+            and not value.startswith("-"):
+        # Passes the schema's minimum, stopped by the gate.
+        assert json.loads(text)["error"]["code"] == "invalid_argument"
+    else:
+        # Below the schema's minimum (or NaN): the arguments never reach the tool.
+        assert "approved_cost_usd" in text
+    assert len(models.calls) == before_calls
+    assert ledger_total(store) == before_spend
+    rows = store.state._conn.execute("SELECT params FROM images").fetchall()
+    assert len(rows) == before_rows
+    for (params,) in rows:  # strict JSON: no Infinity / NaN ever written
+        json.loads(params, parse_constant=lambda c: pytest.fail(f"non-standard JSON {c}"))

@@ -336,6 +336,68 @@ def test_expiry_keeps_file_shared_by_a_live_row(root: Path, clock: Clock) -> Non
     assert f.is_file()
 
 
+def test_expiry_deletes_row_and_checks_sharing_in_one_immediate_transaction(
+    root: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R-T-P11-009 P3-2: like delete_images, the row delete and the shared-file
+    # count run under BEGIN IMMEDIATE; a failure rolls the row back.
+    s = ImageStore(root, retention_days=1, clock=clock)
+    rec = s.store_bytes(png())
+    calls: list[str] = []
+    real_begin = s.state.begin_immediate
+    monkeypatch.setattr(s.state, "begin_immediate",
+                        lambda: (calls.append("begin"), real_begin())[1])
+
+    def broken(key: str | None) -> bool:
+        calls.append("delete")
+        raise OSError("disk went away")
+
+    monkeypatch.setattr(s.blobs, "delete", broken)
+    clock.now = T0 + timedelta(days=2)
+    with pytest.raises(OSError):
+        s.purge_expired()
+    assert calls == ["begin", "delete"]
+    assert s.state.get_image(rec.image_id) is not None  # rolled back, not half-deleted
+    assert (root / rec.storage_key).is_file()
+    monkeypatch.undo()
+    assert s.purge_expired() == 1
+    assert s.state.get_image(rec.image_id) is None
+    assert not (root / rec.storage_key).exists()
+
+
+def test_two_processes_expiring_rows_that_share_a_file(root: Path, clock: Clock) -> None:
+    # Two connections purge at once; the file goes exactly when its last row does.
+    import threading
+
+    first = ImageStore(root, retention_days=1, clock=clock)
+    second = ImageStore(root, retention_days=1, clock=clock)
+    try:
+        f = root / "shared.png"
+        f.write_bytes(png())
+        a = first.register_file(f, kind="generated")
+        b = first.register_file(f, kind="generated")
+        clock.now = T0 + timedelta(days=2)
+        barrier = threading.Barrier(2)
+        counts: list[int] = []
+
+        def purge(s: ImageStore) -> None:
+            barrier.wait()
+            counts.append(s.purge_expired())
+
+        threads = [threading.Thread(target=purge, args=(s,)) for s in (first, second)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert sum(counts) >= 2  # each row removed once; a lost race counts it as gone
+        assert first.state.get_image(a.image_id) is None
+        assert first.state.get_image(b.image_id) is None
+        assert not f.exists()
+    finally:
+        first.close()
+        second.close()
+
+
 def test_reads_hide_expired_rows_and_never_purge(root: Path, clock: Clock) -> None:
     # Purging is the lifespan task's job (AppServices.purge_loop, see
     # tests/test_engine.py); a read only hides what has expired.
