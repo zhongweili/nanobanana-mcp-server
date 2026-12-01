@@ -61,6 +61,10 @@ docs = [
     "mkdocs-material>=9.0.0",
     "mkdocstrings[python]>=0.20.0",
 ]
+# MCP Tasks (io.modelcontextprotocol/tasks) for long generate/edit calls; NANOBANANA_TASKS.
+tasks = [
+    "fastmcp-tasks>=4.2,<5",
+]
 
 [project.urls]
 Homepage = "https://github.com/zhongweili/nanobanana-mcp-server"

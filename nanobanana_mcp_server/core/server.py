@@ -69,10 +69,16 @@ class NanoBananaMCP:
 
         self.server.add_middleware(GenerationRateLimit(self._rate_per_minute))
 
+        # MCP Tasks for long generate/edit calls (design 5.1): NANOBANANA_TASKS=auto
+        # and the [tasks] extra installed. The 0.4 surface never runs as tasks.
+        self.tasks_enabled = self._tasks_wanted()
+
         # Register components. No MCP prompts: their content moves to the companion
         # Skill (design 3.10).
         self._register_tools()
         self._register_resources()
+        if self.tasks_enabled:
+            self._install_tasks()
 
     @staticmethod
     def _rate_per_minute(ctx: Any) -> int:
@@ -83,6 +89,30 @@ class NanoBananaMCP:
         except RuntimeError:
             return 0
         return budget.rate_per_minute if budget is not None else 0
+
+    def _tasks_wanted(self) -> bool:
+        from ..tasks import tasks_installed
+
+        if self.config.tasks != "auto":
+            return False
+        if not tasks_installed():
+            self.logger.info(
+                "MCP Tasks are off: install nanobanana-mcp-server[tasks] to run long "
+                "generate_image/edit_image calls as tasks"
+            )
+            return False
+        if self.compat_active:
+            self.logger.info("MCP Tasks are off for the 0.4 tool surface (NANOBANANA_COMPAT=0.4)")
+            return False
+        return True
+
+    def _install_tasks(self) -> None:
+        from ..tasks import HideLegacyTaskSupport, is_slow_call, selective_tasks
+
+        registry = self.registry
+        self.server.add_extension(selective_tasks(lambda args: is_slow_call(args, registry)))
+        self.server.add_middleware(HideLegacyTaskSupport())
+        self.logger.info("MCP Tasks on: slow generate_image/edit_image calls can run as tasks")
 
     @staticmethod
     def _load_registry(services: "AppServices | None") -> "ModelRegistry":
@@ -145,6 +175,11 @@ class NanoBananaMCP:
         from ..tools.list_models import register_list_models_tool
 
         tiers = self.registry.tier_names()
+        task = None
+        if self.tasks_enabled:
+            from ..tasks import task_config
+
+            task = task_config()
         # The profile fixes the schema (design 3.5/6.6): output_path and file paths
         # exist only in the local profile; the preview default follows NANOBANANA_PREVIEW.
         profile = self.config.profile
@@ -166,10 +201,12 @@ class NanoBananaMCP:
                     server, profile=profile
                 ),
                 "edit_image": lambda server: register_edit_image_tool(
-                    server, tiers, profile=profile, preview_default=preview_default
+                    server, tiers, profile=profile, preview_default=preview_default,
+                    task=task,
                 ),
                 "generate_image": lambda server: register_generate_image_tool(
-                    server, tiers, profile=profile, preview_default=preview_default
+                    server, tiers, profile=profile, preview_default=preview_default,
+                    task=task,
                 ),
                 "list_images": lambda server: register_list_images_tool(
                     server, profile=profile

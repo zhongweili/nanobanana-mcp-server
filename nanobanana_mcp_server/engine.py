@@ -21,7 +21,7 @@ import mimetypes
 import os
 import secrets
 import tempfile
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Protocol
 import weakref
 
 from fastmcp.utilities.types import Image as MCPImage
@@ -42,6 +42,7 @@ from .utils.validation_utils import resolve_output_path, validate_aspect_ratio_s
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping, Sequence
+    from types import TracebackType
 
     from .config.settings import ModelTier, ThinkingLevel
     from .core.progress_tracker import ProgressTracker
@@ -50,6 +51,50 @@ if TYPE_CHECKING:
     from .store import ImageStore
 
 logger = logging.getLogger(__name__)
+
+class ProgressHook(Protocol):
+    """Told when each of a call's ``n`` requests goes out and comes back (design 5.2)."""
+
+    async def started(self, slot: int) -> None: ...
+
+    async def finished(self, slot: int, *, ok: bool) -> None: ...
+
+
+class _StartedSlot:
+    """The shared concurrency limit for one request, announcing when the request starts.
+
+    A request counts as started once it holds a slot of the limit, right before
+    it is sent to Gemini. A request still waiting for a slot has not started, so
+    cancelling the call then never reaches Gemini for it.
+    """
+
+    def __init__(self, limiter: Any, slot: int, progress: ProgressHook | None) -> None:
+        self._limiter = limiter
+        self._slot = slot
+        self._progress = progress
+        self.started = False
+
+    async def __aenter__(self) -> None:
+        if self._limiter is not None:
+            await self._limiter.__aenter__()
+        self.started = True
+        if self._progress is not None:
+            try:
+                await self._progress.started(self._slot)
+            except BaseException:
+                if self._limiter is not None:
+                    await self._limiter.__aexit__(None, None, None)
+                raise
+
+    async def __aexit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        if self._limiter is not None:
+            await self._limiter.__aexit__(exc_type, exc, tb)
+
 
 EDIT_QUALITY_SUFFIX = (
     "\n\nMaintain the original image's quality and style. Make precise, high-quality edits."
@@ -257,11 +302,13 @@ class ImageEngine:
         output_path: str | None = None,
         handle_params: dict[str, Any] | None = None,
         parent_ids: Sequence[str] = (),
+        progress: ProgressHook | None = None,
     ) -> EngineResult:
         """Text (plus optional reference images) to ``n`` images, requested concurrently.
 
         ``enable_grounding`` attaches the Google Search tool (NB2/Pro only); it is
-        off unless the caller asks for it.
+        off unless the caller asks for it. ``progress`` hears when each request
+        starts and finishes.
         """
         _check_count(n)
         target = self._target(tier)
@@ -330,6 +377,7 @@ class ImageEngine:
             prompt=prompt,
             handle_params=handle_params,
             name_for=lambda i, j, digest, ts: f"{prefix}_{ts}_{i}_{j}_{digest}",
+            progress=progress,
         )
 
     async def edit(
@@ -346,6 +394,7 @@ class ImageEngine:
         resolution: str | None = None,
         aspect_ratio: str | None = None,
         parent_ids: Sequence[str] = (),
+        progress: ProgressHook | None = None,
     ) -> EngineResult:
         """Edit one source image (plus optional reference images); ``n`` requests run
         concurrently. ``resolution`` None lets the model follow the source image."""
@@ -403,6 +452,7 @@ class ImageEngine:
             prompt=instruction,
             handle_params=handle_params,
             name_for=lambda i, j, digest, ts: f"{prefix}_{ts}_{i}_{j}_{digest}",
+            progress=progress,
         )
 
     # --- shared pipeline -------------------------------------------------------------
@@ -419,10 +469,12 @@ class ImageEngine:
         prompt: str,
         handle_params: dict[str, Any] | None,
         name_for: Callable[[int, int, str, str], str],
+        progress: ProgressHook | None = None,
     ) -> EngineResult:
         op_id = self._progress_start(operation, n, prompt)
         try:
-            outcomes, model_id, warnings = await self._request_with_fallback(target, n, plan)
+            outcomes, model_id, warnings = await self._request_with_fallback(
+                target, n, plan, progress)
             result = EngineResult(tier=target.tier, model_id=model_id, requested=n,
                                   warnings=warnings)
             base_meta = dict(plan.base_meta, model=model_id)
@@ -466,7 +518,7 @@ class ImageEngine:
         return result
 
     async def _request_with_fallback(
-        self, target: _Target, n: int, plan: _Plan
+        self, target: _Target, n: int, plan: _Plan, progress: ProgressHook | None = None
     ) -> tuple[list[list[bytes] | BaseException], str, list[str]]:
         """Send the ``n`` requests to the first usable candidate (design 7.3).
 
@@ -492,13 +544,16 @@ class ImageEngine:
                 system_instruction=plan.system_instruction,
                 enable_grounding=plan.grounding,
                 model=None if target.legacy else model_id,
-                limiter=limiter,
             )
-            outcomes = await self._request_all(n, call)
+            outcomes = await self._request_all(n, call, limiter=limiter, progress=progress)
             missing = [o for o in outcomes if isinstance(o, ModelNotFoundError)]
             if target.legacy or not missing or len(missing) < len(outcomes):
                 if book is not None and any(not isinstance(o, BaseException) for o in outcomes):
                     _record(book, model_id, available=True)
+                if progress is not None:  # no other candidate will retry these
+                    for slot, outcome in enumerate(outcomes):
+                        if isinstance(outcome, ModelNotFoundError):
+                            await progress.finished(slot, ok=False)
                 return outcomes, model_id, _fallback_warnings(target, model_id, tried, skipped)
             tried.append(model_id)
             logger.warning(f"Model {model_id} ({target.tier}) not found: {missing[0]}")
@@ -511,16 +566,23 @@ class ImageEngine:
         )
 
     async def _request_all(
-        self, n: int, call: Callable[[], Awaitable[list[bytes]]]
+        self,
+        n: int,
+        call: Callable[..., Awaitable[list[bytes]]],
+        *,
+        limiter: Any = None,
+        progress: ProgressHook | None = None,
     ) -> list[list[bytes] | BaseException]:
         """Run ``n`` calls concurrently; results in call order.
 
-        The shared ``max_concurrency`` limit is applied inside the client, around
-        each request only (not its backoff waits). A failed call yields its
-        exception in place. Cancelling the caller cancels every call still running
-        and waits for them to finish.
+        The shared ``max_concurrency`` limit (``limiter``) is applied inside the
+        client, around each request only (not its backoff waits). A failed call
+        yields its exception in place. Cancelling the caller cancels every call
+        still running and waits for them to finish; calls still waiting for a
+        slot of the limit are dropped before they reach Gemini.
         """
-        tasks = [asyncio.ensure_future(call()) for _ in range(n)]
+        tasks = [asyncio.ensure_future(self._request_one(slot, call, limiter, progress))
+                 for slot in range(n)]
         try:
             return list(await asyncio.gather(*tasks, return_exceptions=True))
         except asyncio.CancelledError:
@@ -528,6 +590,26 @@ class ImageEngine:
                 task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
             raise
+
+    @staticmethod
+    async def _request_one(
+        slot: int,
+        call: Callable[..., Awaitable[list[bytes]]],
+        limiter: Any,
+        progress: ProgressHook | None,
+    ) -> list[bytes]:
+        gate = _StartedSlot(limiter, slot, progress)
+        try:
+            images = await call(limiter=gate)
+        except ModelNotFoundError:
+            raise  # the next candidate model may serve this image: not finished yet
+        except Exception:
+            if progress is not None and gate.started:
+                await progress.finished(slot, ok=False)
+            raise
+        if progress is not None:
+            await progress.finished(slot, ok=True)
+        return images
 
     def _persist_all(
         self,

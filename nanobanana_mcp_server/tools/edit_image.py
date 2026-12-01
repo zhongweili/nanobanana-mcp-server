@@ -12,11 +12,13 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
+from fastmcp.utilities.tasks import TaskConfig
 from mcp.types import InputRequiredResult
 from pydantic import Field
 
 from ..confirm import open_spend_gate
 from ..core.exceptions import ToolCallError
+from ..progress import ImageProgress
 from ..services import services_from
 from ..sources import LOCAL, SourceResolver
 from ..utils.validation_utils import validate_output_path
@@ -109,6 +111,7 @@ async def run_edit(
                 thinking_level=thinking_level, output_path=output_path,
                 handle_params=handle_params, references=[r.input_image() for r in refs],
                 resolution=resolution, aspect_ratio=aspect_ratio, parent_ids=parent_ids,
+                progress=ImageProgress(ctx, n, verb="Editing"),
             )
         except BaseException:
             gate.refund()  # design 6.4: a failed call gives the reservation back
@@ -134,13 +137,15 @@ def register_edit_image_tool(
     *,
     profile: str = LOCAL,
     preview_default: Preview = "thumbnail",
+    task: TaskConfig | None = None,
 ) -> None:
     """Register ``edit_image`` for ``profile``; ``model_tier``'s enum comes from ``tiers``."""
     if not TYPE_CHECKING:
         TierName = _tier_literal(tiers)  # noqa: N806
     local = profile == LOCAL
+    # ``task``: MCP Tasks are optional for this tool (design 5.1; see ``tasks.py``).
     decorator = server.tool(name="edit_image", description=describe(local), annotations=ANNOTATIONS,
-                            output_schema=output_schema(local))
+                            output_schema=output_schema(local), task=task)
     image_field = Field(description=f"The image to edit: {source_help(local)}.", min_length=1)
     instr_field = Field(description="What to change, e.g. 'make the sky stormy'.",
                         min_length=1, max_length=8192)

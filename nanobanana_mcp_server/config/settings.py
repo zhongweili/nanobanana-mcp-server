@@ -65,6 +65,10 @@ class ServerConfig:
     allow_https_sources: bool = False  # NANOBANANA_ALLOW_HTTPS_SOURCES
     full_preview_max_bytes: int | None = None  # None -> 8 MB local, 2 MB remote
     compat: str | None = None  # NANOBANANA_COMPAT=0.4: the 0.4 tool surface (design 10.5)
+    # NANOBANANA_TASKS (design 5.1): ``auto`` serves long generate/edit calls as MCP
+    # Tasks when the [tasks] extra is installed, ``off`` never does. ``from_env``
+    # defaults to ``auto``; a hand-built config (tests, embedding) asks for it.
+    tasks: str = "off"
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -139,6 +143,7 @@ class ServerConfig:
             allowed_dirs=tuple(parse_allowed_dirs(os.getenv("NANOBANANA_ALLOWED_DIRS"))),
             allow_https_sources=_env_flag("NANOBANANA_ALLOW_HTTPS_SOURCES"),
             compat=resolve_compat(os.getenv("NANOBANANA_COMPAT")),
+            tasks=resolve_tasks(os.getenv("NANOBANANA_TASKS")),
         )
 
 
@@ -172,6 +177,19 @@ def resolve_compat(value: str | None) -> str | None:
         raise ConfigurationError(
             f"NANOBANANA_COMPAT must be one of {COMPAT_SURFACES} or empty, got {value!r}"
         )
+    return name
+
+
+TASKS_MODES = ("auto", "off")
+
+
+def resolve_tasks(value: str | None) -> str:
+    """``NANOBANANA_TASKS``: ``auto`` (the default) or ``off`` (design 10.3)."""
+    name = (value or "").strip().lower()
+    if not name:
+        return "auto"
+    if name not in TASKS_MODES:
+        raise ConfigurationError(f"NANOBANANA_TASKS must be one of {TASKS_MODES}, got {value!r}")
     return name
 
 
