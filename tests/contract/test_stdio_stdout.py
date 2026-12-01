@@ -242,7 +242,7 @@ def test_modern_list_results_are_public_but_reads_are_not(modern_transcript: Tra
     assert read["contents"]  # the imported image's metadata was actually served
     assert read.get("cacheScope") != "public"
     assert read.get("cacheScope") == "private"  # its own hint (design 3.9), never the list one
-    assert read.get("ttlMs") != 300_000
+    assert read.get("ttlMs") == 86_400_000  # private, 1 day; never the 5-minute public hint
 
 
 def test_legacy_resource_read_has_no_cache_fields(legacy_transcript: Transcript) -> None:
