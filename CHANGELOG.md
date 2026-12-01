@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 Tool names, parameters and results are unchanged from 0.4.8. 0.6.0 will change the tool surface; this release warns about the parts that go away.
 
 ### Added
-- **MCP 2026-07-28 support**: The server now answers both the stateless 2026-07-28 protocol (`server/discover`, per-request `_meta`, no `initialize`) and the handshake protocol up to 2025-11-25, on the same STDIO process. Clients that use the new protocol also get cache hints on `tools/list`, `resources/templates/list` and `server/discover` (`ttlMs: 300000`, `cacheScope: public`). Older clients see no change.
+- **MCP 2026-07-28 support**: The server now answers both the stateless 2026-07-28 protocol (`server/discover`, per-request `_meta`, no `initialize`) and the handshake protocol up to 2025-11-25, on the same STDIO process. Clients that use the new protocol also get cache hints on the list and discovery results (`tools/list`, `prompts/list`, `resources/list`, `resources/templates/list`, `server/discover`: `ttlMs: 300000`, `cacheScope: public`). `resources/read` carries no cache hint, because progress resources are live. Older clients see no change.
 - **Deprecation notices**: When a call uses something 0.6.0 removes (`generate_image`'s `file_id`, `mode` other than `auto`, `system_instruction`; the `upload_file` and `maintenance` tools), the result carries `structured_content.deprecations` with the replacement, and a warning is logged to stderr. Behaviour is otherwise unchanged.
 - **Protocol contract tests** (`tests/contract/`): a full `tools/list` snapshot, one tool call under each protocol era, protocol-version negotiation edges, and a STDIO subprocess check that every stdout line is a JSON-RPC message.
 

@@ -11,6 +11,7 @@ from mcp.types import ImageContent, TextContent
 import pytest
 
 from nanobanana_mcp_server import __version__
+from nanobanana_mcp_server.core.server import LIST_CACHE_METHODS
 
 from .conftest import PNG_BYTES, FakeImageService
 
@@ -86,6 +87,15 @@ async def test_auto_mode_prefers_modern_era(app_server: FastMCP) -> None:
         assert client.protocol_version == MODERN
 
 
+LIST_METHODS = [
+    pytest.param("list_tools_mcp", id="tools/list"),
+    pytest.param("list_prompts_mcp", id="prompts/list"),
+    pytest.param("list_resources_mcp", id="resources/list"),
+    pytest.param("list_resource_templates_mcp", id="resources/templates/list"),
+]
+
+
+@pytest.mark.parametrize("method", LIST_METHODS)
 @pytest.mark.parametrize(
     ("mode", "ttl_ms", "scope"),
     [
@@ -94,12 +104,37 @@ async def test_auto_mode_prefers_modern_era(app_server: FastMCP) -> None:
     ],
 )
 async def test_list_cache_hints_follow_era(
-    app_server: FastMCP, mode: str, ttl_ms: int, scope: str
+    app_server: FastMCP, method: str, mode: str, ttl_ms: int, scope: str
 ) -> None:
     async with Client(app_server, mode=mode) as client:
-        result = await client.list_tools_mcp()
+        result = await getattr(client, method)()
     raw = result.model_dump(by_alias=True, exclude_none=True)
     assert (raw["ttlMs"], raw["cacheScope"]) == (ttl_ms, scope)
+
+
+@pytest.mark.parametrize(
+    "uri",
+    [
+        pytest.param("progress://operations/list", id="progress-list"),
+        pytest.param("progress://operations/op-missing", id="progress-one"),
+        pytest.param("nano-banana://prompt-templates", id="static-catalog"),
+    ],
+)
+async def test_resource_reads_carry_no_shared_cache_hint(app_server: FastMCP, uri: str) -> None:
+    # Reads are live (progress) or per-caller; a server-wide public hint would let
+    # clients share and reuse them for five minutes.
+    async with Client(app_server, mode=MODERN) as client:
+        result = await client.read_resource_mcp(uri)
+    raw = result.model_dump(by_alias=True, exclude_none=True)
+    assert raw.get("cacheScope") != "public"
+    assert raw.get("ttlMs", 0) == 0
+
+
+async def test_server_hint_map_covers_list_methods_only(app_server: FastMCP) -> None:
+    hints = app_server._mcp_server.cache_hints
+    assert sorted(hints) == sorted(LIST_CACHE_METHODS)
+    assert "resources/read" not in hints
+    assert {(h.ttl_ms, h.scope) for h in hints.values()} == {(300_000, "public")}
 
 
 @pytest.mark.parametrize("mode", ERAS)

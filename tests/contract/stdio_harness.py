@@ -22,7 +22,17 @@ MODERN_VERSION = "2026-07-28"
 LEGACY_VERSION = "2025-11-25"
 RESPONSE_TIMEOUT_S = 30.0
 
-# Env vars that would let the subprocess reach a real backend or change transport.
+CLOSE_TIMEOUT_S = 30.0
+
+# Host variables under these prefixes are dropped wholesale: FastMCP reads every
+# FASTMCP_* setting (transport, banner, update checks, home dir) and the server
+# reads several NANOBANANA_* ones. The ones the tests need are set back below.
+_SCRUBBED_PREFIXES = ("FASTMCP_", "NANOBANANA_")
+
+# Every other variable the server reads. Each one gets an explicit value in
+# `server_env`, because settings.py calls `load_dotenv()`, which walks up from
+# the package directory (not cwd) to the repo's `.env`; python-dotenv never
+# overrides a variable that already exists, even as an empty string.
 _SCRUBBED_ENV = (
     "GEMINI_API_KEY",
     "GOOGLE_API_KEY",
@@ -31,9 +41,8 @@ _SCRUBBED_ENV = (
     "GOOGLE_CLOUD_PROJECT",
     "GCP_REGION",
     "GOOGLE_CLOUD_LOCATION",
-    "NANOBANANA_AUTH_METHOD",
-    "FASTMCP_TRANSPORT",
     "IMAGE_OUTPUT_DIR",
+    "RETURN_FULL_IMAGE",
     "LOG_LEVEL",
     "LOG_FORMAT",
 )
@@ -49,22 +58,47 @@ def modern_meta(version: str = MODERN_VERSION, **extra: Any) -> dict[str, Any]:
 
 
 def server_env(tmp_path: Path, **overrides: str) -> dict[str, str]:
-    """Env for an offline server: fake API key, temp output dir, STDIO transport.
+    """Env for an offline, hermetic server: fake API key, temp dirs, STDIO transport.
 
-    Values set here (even empty strings) take precedence over any `.env` file,
-    because python-dotenv does not override variables that already exist.
+    Host FASTMCP_*/NANOBANANA_* variables are dropped, and every variable the server
+    reads is pinned (to a default or ""), so neither the host shell nor the repo's
+    `.env` can change what the subprocess does. FastMCP's PyPI update check is off
+    and its home dir is a temp dir, so the subprocess never touches the network or
+    the user's global FastMCP cache. The startup banner stays on (it must go to stderr).
     """
-    env = {k: v for k, v in os.environ.items() if k not in _SCRUBBED_ENV}
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in _SCRUBBED_ENV and not k.startswith(_SCRUBBED_PREFIXES)
+    }
     env.update(
         {
+            # Auth: a fake key, and nothing that could select Vertex AI.
             "GEMINI_API_KEY": "fake-key-for-contract-tests",
             "GOOGLE_API_KEY": "",
+            "GEMINI_BASE_URL": "",
             "GCP_PROJECT_ID": "",
             "GOOGLE_CLOUD_PROJECT": "",
+            "GCP_REGION": "",
+            "GOOGLE_CLOUD_LOCATION": "",
             "NANOBANANA_AUTH_METHOD": "api_key",
+            # Model selection: defaults ("" means "no override").
+            "NANOBANANA_MODEL": "auto",
+            "NANOBANANA_FLASH_MODEL": "",
+            "NANOBANANA_PRO_MODEL": "",
+            "NANOBANANA_NB2_MODEL": "",
+            # Server and output.
             "FASTMCP_TRANSPORT": "stdio",
+            "FASTMCP_HOST": "127.0.0.1",
+            "FASTMCP_PORT": "9000",
+            "FASTMCP_MASK_ERRORS": "false",
             "IMAGE_OUTPUT_DIR": str(tmp_path / "images"),
+            "RETURN_FULL_IMAGE": "false",
             "LOG_LEVEL": "INFO",
+            "LOG_FORMAT": "standard",
+            # FastMCP itself: no PyPI request, no writes to the user's data dir.
+            "FASTMCP_CHECK_FOR_UPDATES": "off",
+            "FASTMCP_HOME": str(tmp_path / "fastmcp"),
         }
     )
     env.update(overrides)
@@ -77,14 +111,15 @@ class Transcript:
     stderr: str
     returncode: int | None
     responses: dict[int, dict[str, Any]] = field(default_factory=dict)
+    killed_on_close: bool = False  # did not exit on stdin EOF within the close timeout
 
 
 class StdioSession:
     """One server subprocess. Send lines, wait for responses, then close and collect."""
 
-    def __init__(self, env: dict[str, str], cwd: Path) -> None:
+    def __init__(self, env: dict[str, str], cwd: Path, argv: list[str] | None = None) -> None:
         self._proc = subprocess.Popen(
-            [sys.executable, "-m", "nanobanana_mcp_server.server"],
+            argv or [sys.executable, "-m", "nanobanana_mcp_server.server"],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -149,13 +184,19 @@ class StdioSession:
     def stderr(self) -> str:
         return b"".join(self._stderr_chunks).decode("utf-8", "replace")
 
-    def close(self, timeout: float = 15.0) -> Transcript:
-        """Close stdin (the STDIO shutdown signal) and collect everything the server wrote."""
+    def close(self, timeout: float = CLOSE_TIMEOUT_S) -> Transcript:
+        """Close stdin (the STDIO shutdown signal) and collect everything the server wrote.
+
+        A server that has not exited within `timeout` is killed, and the transcript
+        says so (`killed_on_close`) so the purity check can fail on it.
+        """
         if self._proc.stdin is not None and not self._proc.stdin.closed:
             self._proc.stdin.close()
+        killed = False
         try:
             self._proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
+            killed = True
             self._proc.kill()
             self._proc.wait()
         # The pumps end at EOF once the process has exited.
@@ -168,6 +209,7 @@ class StdioSession:
             stderr=self.stderr(),
             returncode=self._proc.returncode,
             responses=dict(self._responses),
+            killed_on_close=killed,
         )
 
 

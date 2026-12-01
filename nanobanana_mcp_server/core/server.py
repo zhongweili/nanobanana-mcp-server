@@ -2,6 +2,7 @@ import logging
 from typing import TYPE_CHECKING, Final
 
 from fastmcp import FastMCP
+from mcp.server.caching import CacheHint, validate_cache_hints
 
 from .. import __version__
 from ..config.settings import ServerConfig
@@ -9,11 +10,20 @@ from ..config.settings import ServerConfig
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-# SEP-2549 cache hints for tools/list, resources/templates/list and server/discover.
-# The tool list only depends on deployment config, so every caller may share it.
-# Handshake-era (legacy) responses carry no cache fields at all.
+# SEP-2549 cache hints, for list/discovery results only. Those depend only on
+# deployment config, so every caller may share them for five minutes.
+# `resources/read` is deliberately absent: progress resources are live, and
+# per-user resources must never be marked shareable. Handshake-era (legacy)
+# responses carry no cache fields at all.
 LIST_CACHE_TTL_SECONDS: Final = 300
 LIST_CACHE_SCOPE: Final = "public"
+LIST_CACHE_METHODS: Final = (
+    "tools/list",
+    "prompts/list",
+    "resources/list",
+    "resources/templates/list",
+    "server/discover",
+)
 
 
 class NanoBananaMCP:
@@ -29,8 +39,16 @@ class NanoBananaMCP:
             version=__version__,
             instructions=self._get_server_instructions(),
             mask_error_details=config.mask_error_details,
-            cache_ttl=LIST_CACHE_TTL_SECONDS,
-            cache_scope=LIST_CACHE_SCOPE,
+        )
+        # FastMCP 4.2's public `cache_ttl`/`cache_scope` applies one hint to every
+        # cacheable method, `resources/read` included, and offers only per-read
+        # overrides (ResourceResult) to opt out. To keep reads unhinted by default,
+        # set the low-level server's per-method map directly (no public setter).
+        self.server._mcp_server.cache_hints = validate_cache_hints(
+            dict.fromkeys(
+                LIST_CACHE_METHODS,
+                CacheHint(ttl_ms=LIST_CACHE_TTL_SECONDS * 1000, scope=LIST_CACHE_SCOPE),
+            )
         )
 
         # Register components
