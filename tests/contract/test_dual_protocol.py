@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import base64
+import io
 from typing import Any
 
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 from mcp.types import ImageContent, TextContent
+from PIL import Image as PILImage
 import pytest
 
 from nanobanana_mcp_server import __version__
@@ -36,8 +38,15 @@ async def test_generate_image_call_in_each_era(
     assert isinstance(text, TextContent)
     assert "Generated 1 image(s)" in text.text
     assert isinstance(image, ImageContent)
-    assert image.mime_type == "image/png"
-    assert base64.b64decode(image.data) == PNG_BYTES
+    # The inline block is the real engine's preview: a JPEG thumbnail of the PNG
+    # Gemini returned (the 0.5 fake skipped thumbnailing and echoed the PNG).
+    assert image.mime_type == "image/jpeg"
+    with PILImage.open(io.BytesIO(base64.b64decode(image.data))) as im:
+        assert (im.format, im.size) == ("JPEG", (8, 8))
+    image_id = (result.structured_content or {})["images"][0]["image_id"]
+    async with Client(app_server, mode=mode) as client:
+        original = await client.read_resource_mcp(f"nanobanana://images/{image_id}")
+    assert base64.b64decode(original.contents[0].blob) == PNG_BYTES
 
     structured: dict[str, Any] = result.structured_content or {}
     assert structured["model_tier"] == "nb2"

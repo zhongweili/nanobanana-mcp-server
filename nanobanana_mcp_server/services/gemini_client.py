@@ -1,10 +1,19 @@
-import base64
+"""Async Gemini client: one model, retries on 429/5xx, explicit block and finish handling."""
+
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
 import logging
-from typing import Any
+import random
+import time
+from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from google import genai
+from google.genai import errors as genai_errors
 from google.genai import types as gx
+import httpx
 
 from ..config.settings import (
     AuthMethod,
@@ -15,27 +24,115 @@ from ..config.settings import (
     ProImageConfig,
     ServerConfig,
 )
-from ..core.exceptions import AuthenticationError
+from ..core.exceptions import (
+    AuthenticationError,
+    GeminiCallError,
+    NoImageReturnedError,
+    RateLimitedError,
+    SafetyBlockedError,
+    UpstreamServerError,
+    UpstreamTimeoutError,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+# finish_reason / block_reason names that mean "withheld for safety or policy".
+SAFETY_REASONS = frozenset(
+    {
+        "SAFETY",
+        "BLOCKLIST",
+        "PROHIBITED_CONTENT",
+        "SPII",
+        "IMAGE_SAFETY",
+        "IMAGE_PROHIBITED_CONTENT",
+        "MODEL_ARMOR",
+        "JAILBREAK",
+    }
+)
+# finish_reason names that mean "the model finished normally".
+NORMAL_FINISH = frozenset({"STOP", "FINISH_REASON_UNSPECIFIED"})
+
+
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Exponential backoff for 429 and 5xx only (design 3.8: at most two retries).
+
+    ``max_attempts`` counts the first call. The n-th retry waits
+    ``min(max_delay, base_delay * 2**(n-1))`` plus up to ``jitter`` of that.
+    ``total_timeout`` bounds the whole call, retries and waits included.
+    """
+
+    max_attempts: int = 3
+    base_delay: float = 1.0
+    max_delay: float = 8.0
+    total_timeout: float = 300.0
+    jitter: float = 0.1
+
+    def delay(self, retry_number: int, rand: float) -> float:
+        base = float(min(self.max_delay, self.base_delay * 2.0 ** (retry_number - 1)))
+        return base + base * self.jitter * rand
+
+
+def _reason_name(value: object) -> str | None:
+    """Enum or string reason -> upper-case name; None when absent."""
+    if value is None:
+        return None
+    name = getattr(value, "name", None)
+    if isinstance(name, str):
+        return name
+    text = str(value).strip()
+    return text.rsplit(".", 1)[-1].upper() or None
+
+
+def map_api_error(error: genai_errors.APIError) -> GeminiCallError:
+    """Translate an SDK API error into this server's error model (no secrets included)."""
+    code = getattr(error, "code", None)
+    status = getattr(error, "status", None) or ""
+    message = getattr(error, "message", None) or ""
+    detail = f"Gemini API error {code} {status}: {message}".strip()
+    if code == 429:
+        return RateLimitedError(detail, status=code)
+    if isinstance(code, int) and 500 <= code < 600:
+        return UpstreamServerError(detail, status=code)
+    return GeminiCallError(detail, status=code if isinstance(code, int) else None)
 
 
 class GeminiClient:
-    """Wrapper for Google Gemini API client with multi-model support."""
+    """Wrapper for one Gemini image model."""
 
     def __init__(
         self,
         config: ServerConfig,
         gemini_config: GeminiConfig | BaseModelConfig | FlashImageConfig | ProImageConfig,
+        *,
+        retry_policy: RetryPolicy | None = None,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        rand: Callable[[], float] = random.random,
     ):
         self.config = config
         self.gemini_config = gemini_config
+        self.retry_policy = retry_policy or RetryPolicy()
         self.logger = logging.getLogger(__name__)
-        self._client = None
+        self._client: Any = None
+        self._sleep = sleep
+        self._clock = clock
+        self._rand = rand
+
+    @property
+    def model_name(self) -> str:
+        return str(getattr(self.gemini_config, "model_name", ""))
+
+    @property
+    def supports_grounding(self) -> bool:
+        return bool(getattr(self.gemini_config, "supports_grounding", False))
 
     @property
     def client(self) -> genai.Client:
         """Lazy initialization of Gemini client."""
         if self._client is None:
-            http_options = {}
+            http_options: dict[str, Any] = {}
             if self.config.gemini_base_url:
                 http_options["base_url"] = self.config.gemini_base_url
                 safe_url = self._get_safe_base_url_for_log(self.config.gemini_base_url)
@@ -54,22 +151,20 @@ class GeminiClient:
                 # to v1. The image models (including the -preview IDs) are served
                 # on v1beta, so pin it explicitly instead of relying on the SDK
                 # default. Vertex AI keeps the SDK's own default (v1beta1).
-                client_kwargs = {
-                    "api_key": self.config.gemini_api_key,
-                    "http_options": {**http_options, "api_version": "v1beta"},
-                }
-                self._client = genai.Client(**client_kwargs)
+                self._client = genai.Client(
+                    api_key=self.config.gemini_api_key,
+                    http_options=cast("Any", {**http_options, "api_version": "v1beta"}),
+                )
                 self._log_auth_method("API Key (Developer API)")
             else:  # VERTEX_AI
-                client_kwargs = {
-                    "vertexai": True,
-                    "project": self.config.gcp_project_id,
-                    "location": self.config.gcp_region,
-                    "http_options": http_options,
-                }
-                self._client = genai.Client(**client_kwargs)
+                self._client = genai.Client(
+                    vertexai=True,
+                    project=self.config.gcp_project_id,
+                    location=self.config.gcp_region,
+                    http_options=cast("Any", http_options),
+                )
                 self._log_auth_method(f"ADC (Vertex AI - {self.config.gcp_region})")
-        return self._client
+        return cast("genai.Client", self._client)
 
     @staticmethod
     def _get_safe_base_url_for_log(raw_url: str) -> str:
@@ -82,223 +177,219 @@ class GeminiClient:
             return f"{parsed.scheme}://{host}"
         return "[invalid-base-url]"
 
-    def _log_auth_method(self, method: str):
+    def _log_auth_method(self, method: str) -> None:
         """Log the authentication method in use."""
         self.logger.info(f"Authentication method: {method}")
 
-    def validate_auth(self) -> bool:
-        """Validate authentication credentials (optional).
+    # --- request building ------------------------------------------------------
 
-        Note: This makes an API call, so use sparingly.
-        """
-        try:
-            # Lightweight API call
-            _ = self.client.models.list()
-            return True
-        except Exception as e:
-            self.logger.error(f"Authentication validation failed: {e}")
-            return False
-
-    def create_image_parts(self, images_b64: list[str], mime_types: list[str]) -> list[gx.Part]:
-        """Convert base64 images to Gemini Part objects."""
-        if not images_b64 or not mime_types:
-            return []
-
-        if len(images_b64) != len(mime_types):
-            raise ValueError(
-                f"Images and MIME types count mismatch: {len(images_b64)} vs {len(mime_types)}"
-            )
-
-        parts = []
-        for i, (b64, mime_type) in enumerate(zip(images_b64, mime_types, strict=False)):
-            if not b64 or not mime_type:
-                self.logger.warning(f"Skipping empty image or MIME type at index {i}")
-                continue
-
-            try:
-                raw_data = base64.b64decode(b64)
-                if len(raw_data) == 0:
-                    self.logger.warning(f"Skipping empty image data at index {i}")
-                    continue
-
-                part = gx.Part.from_bytes(data=raw_data, mime_type=mime_type)
-                parts.append(part)
-            except Exception as e:
-                self.logger.error(f"Failed to process image at index {i}: {e}")
-                raise ValueError(f"Invalid image data at index {i}: {e}") from e
-        return parts
-
-    def generate_content(
+    def build_config(
         self,
-        contents: list,
         config: dict[str, Any] | None = None,
         aspect_ratio: str | None = None,
-        **kwargs,
-    ) -> any:
+        *,
+        system_instruction: str | None = None,
+        enable_grounding: bool = False,
+    ) -> gx.GenerateContentConfig:
+        """GenerateContentConfig for this model.
+
+        ``system_instruction`` goes into the config field (not the contents), and
+        ``enable_grounding`` attaches the ``google_search`` tool when the model
+        supports grounding.
         """
-        Generate content using Gemini API with model-aware parameter handling.
+        config_kwargs: dict[str, Any] = {"response_modalities": ["TEXT", "IMAGE"]}
 
-        Args:
-            contents: Content list (text, images, etc.)
-            config: Generation configuration dict (model-specific parameters)
-            aspect_ratio: Optional aspect ratio string (e.g., "16:9")
-            **kwargs: Additional parameters
+        image_config_kwargs: dict[str, Any] = {}
+        if aspect_ratio:
+            image_config_kwargs["aspect_ratio"] = aspect_ratio
+        resolution = config.get("resolution") if config else None
+        if resolution:
+            resolution_map = {"4k": "4K", "2k": "2K", "1k": "1K", "high": "1K"}
+            image_size = resolution_map.get(resolution.lower(), "1K")
+            image_config_kwargs["image_size"] = image_size
+            self.logger.info(f"Setting image_size={image_size} for resolution={resolution}")
+        if image_config_kwargs:
+            config_kwargs["image_config"] = gx.ImageConfig(**image_config_kwargs)
 
-        Returns:
-            API response object
-        """
-        try:
-            # Remove unsupported request_options parameter
-            kwargs.pop("request_options", None)
+        config_kwargs.update(self._filter_parameters(config or {}))
 
-            # Check for config conflict
-            config_obj = kwargs.pop("config", None)
-            if config_obj is not None:
-                if aspect_ratio or config:
-                    self.logger.warning(
-                        "Custom 'config' kwarg provided; ignoring aspect_ratio and config parameters"
-                    )
-                kwargs["config"] = config_obj
+        if system_instruction:
+            config_kwargs["system_instruction"] = system_instruction
+        if enable_grounding:
+            if self.supports_grounding:
+                config_kwargs["tools"] = [gx.Tool(google_search=gx.GoogleSearch())]
             else:
-                # Filter parameters based on model capabilities
-                filtered_config = self._filter_parameters(config or {})
-
-                # Build generation config - use TEXT,IMAGE for Pro model compatibility
-                config_kwargs = {
-                    "response_modalities": ["TEXT", "IMAGE"],
-                }
-
-                # Build ImageConfig with aspect_ratio and image_size
-                image_config_kwargs = {}
-                if aspect_ratio:
-                    image_config_kwargs["aspect_ratio"] = aspect_ratio
-
-                # Map resolution to image_size for Pro model
-                resolution = config.get("resolution") if config else None
-                if resolution:
-                    # Map resolution names to API image_size values
-                    resolution_map = {
-                        "4k": "4K",
-                        "2k": "2K",
-                        "1k": "1K",
-                        "high": "1K",  # Default high to 1K
-                    }
-                    image_size = resolution_map.get(resolution.lower(), "1K")
-                    image_config_kwargs["image_size"] = image_size
-                    self.logger.info(f"Setting image_size={image_size} for resolution={resolution}")
-
-                if image_config_kwargs:
-                    config_kwargs["image_config"] = gx.ImageConfig(**image_config_kwargs)
-
-                # Merge filtered config parameters (excluding image_config related ones)
-                config_kwargs.update(filtered_config)
-
-                kwargs["config"] = gx.GenerateContentConfig(**config_kwargs)
-
-            # Prepare kwargs
-            api_kwargs = {
-                "model": self.gemini_config.model_name,
-                "contents": contents,
-            }
-
-            # Merge additional kwargs
-            api_kwargs.update(kwargs)
-
-            self.logger.debug(
-                f"Calling Gemini API: model={self.gemini_config.model_name}, "
-                f"config={api_kwargs.get('config')}"
-            )
-
-            response = self.client.models.generate_content(**api_kwargs)
-            return response
-
-        except Exception as e:
-            self.logger.error(f"Gemini API error: {e}")
-            raise
+                self.logger.info(f"Grounding is not supported by {self.model_name}, ignoring")
+        return gx.GenerateContentConfig(**config_kwargs)
 
     def _filter_parameters(self, config: dict[str, Any]) -> dict[str, Any]:
-        """
-        Filter configuration parameters based on model capabilities.
-
-        Ensures we only send parameters that the current model supports,
-        preventing API errors from unsupported parameters.
-
-        Args:
-            config: Raw configuration dictionary
-
-        Returns:
-            Filtered configuration with only supported parameters
-        """
+        """Keep only the parameters the current model supports."""
         if not config:
             return {}
 
-        filtered = {}
-
-        # Common parameters (supported by all models)
+        filtered: dict[str, Any] = {}
         for param in ["temperature", "top_p", "top_k", "max_output_tokens"]:
             if param in config:
                 filtered[param] = config[param]
 
-        # NB2-specific parameters
         if isinstance(self.gemini_config, NanoBanana2Config):
             if "thinking_level" in config:
                 filtered["thinking_config"] = gx.ThinkingConfig(
                     thinking_level=gx.ThinkingLevel[config["thinking_level"].upper()]
                 )
-
-        # Pro-specific parameters - thinking_level is NOT supported by gemini-3-pro-image-preview
         elif isinstance(self.gemini_config, ProImageConfig):
-            # Resolution is handled via ImageConfig.image_size, not here
-            # Grounding is controlled via prompt/system instructions
+            # gemini-3-pro-image-preview does not accept thinking_level.
             if "thinking_level" in config:
                 self.logger.info(
-                    f"Note: thinking_level is not supported by {self.gemini_config.model_name}, ignoring"
+                    f"Note: thinking_level is not supported by {self.model_name}, ignoring"
                 )
-
         else:
-            # Flash model - warn if Pro parameters are used
             pro_params = ["thinking_level", "media_resolution", "output_resolution"]
             used_pro_params = [p for p in pro_params if p in config]
             if used_pro_params:
-                self.logger.warning(
-                    f"Pro-only parameters ignored for Flash model: {used_pro_params}"
-                )
+                self.logger.warning(f"Pro-only parameters ignored for Flash model: {used_pro_params}")
 
         return filtered
 
-    def extract_images(self, response) -> list[bytes]:
-        """Extract image bytes from Gemini response."""
-        images = []
-        candidates = getattr(response, "candidates", None)
-        if not candidates or len(candidates) == 0:
-            return images
+    # --- calls -------------------------------------------------------------------
 
-        first_candidate = candidates[0]
-        if not hasattr(first_candidate, "content") or not first_candidate.content:
-            return images
+    async def generate_content(
+        self,
+        contents: list[Any],
+        config: dict[str, Any] | None = None,
+        aspect_ratio: str | None = None,
+        *,
+        system_instruction: str | None = None,
+        enable_grounding: bool = False,
+    ) -> Any:
+        """Call ``models.generate_content`` through ``client.aio``, with retries.
 
-        content_parts = getattr(first_candidate.content, "parts", [])
-        for part in content_parts:
-            inline_data = getattr(part, "inline_data", None)
-            if inline_data and hasattr(inline_data, "data") and inline_data.data:
-                images.append(inline_data.data)
-
-        return images
-
-    def upload_file(self, file_path: str, _display_name: str | None = None):
-        """Upload file to Gemini Files API.
-
-        Note: display_name is kept for API compatibility but ignored as the
-        Gemini Files API does not support display_name parameter in upload.
+        Retries only 429 and 5xx answers, with exponential backoff capped by
+        ``RetryPolicy.max_delay``; the whole call, waits included, is bounded by
+        ``RetryPolicy.total_timeout``. Cancellation propagates at once.
         """
+        request_config = self.build_config(
+            config,
+            aspect_ratio,
+            system_instruction=system_instruction,
+            enable_grounding=enable_grounding,
+        )
+        api_kwargs = {"model": self.model_name, "contents": contents, "config": request_config}
+        self.logger.debug(f"Calling Gemini API: model={self.model_name}")
+        return await self._call_with_retry(api_kwargs)
+
+    async def _call_with_retry(self, api_kwargs: dict[str, Any]) -> Any:
+        policy = self.retry_policy
+        deadline = self._clock() + policy.total_timeout
+        attempt = 0
+        while True:
+            attempt += 1
+            remaining = deadline - self._clock()
+            if remaining <= 0:
+                raise UpstreamTimeoutError(
+                    f"Gemini call exceeded its {policy.total_timeout:g}s time limit"
+                )
+            try:
+                async with asyncio.timeout(remaining):
+                    return await self.client.aio.models.generate_content(**api_kwargs)
+            except (TimeoutError, httpx.TimeoutException) as e:
+                raise UpstreamTimeoutError(
+                    f"Gemini call timed out (limit {policy.total_timeout:g}s)"
+                ) from e
+            except genai_errors.APIError as e:
+                mapped = map_api_error(e)
+                if not mapped.retryable or attempt >= policy.max_attempts:
+                    self.logger.error(f"{mapped} (attempt {attempt}/{policy.max_attempts})")
+                    raise mapped from e
+                delay = policy.delay(attempt, self._rand())
+                if self._clock() + delay >= deadline:
+                    self.logger.error(f"{mapped}; no time left for another attempt")
+                    raise mapped from e
+                self.logger.warning(
+                    f"{mapped}; retry {attempt}/{policy.max_attempts - 1} in {delay:.1f}s"
+                )
+                await self._sleep(delay)
+
+    async def generate_images(
+        self,
+        contents: list[Any],
+        config: dict[str, Any] | None = None,
+        aspect_ratio: str | None = None,
+        *,
+        system_instruction: str | None = None,
+        enable_grounding: bool = False,
+    ) -> list[bytes]:
+        """One request; returns its image bytes or raises a ``GeminiCallError``."""
+        response = await self.generate_content(
+            contents,
+            config,
+            aspect_ratio,
+            system_instruction=system_instruction,
+            enable_grounding=enable_grounding,
+        )
+        return self.extract_images(response)
+
+    def extract_images(self, response: Any) -> list[bytes]:
+        """Image bytes of the first candidate.
+
+        Raises ``SafetyBlockedError`` when the prompt was blocked or the candidate
+        was withheld for safety, and ``NoImageReturnedError`` when the model
+        finished abnormally or answered with text only. Never returns ``[]``.
+        """
+        feedback = getattr(response, "prompt_feedback", None)
+        block = _reason_name(getattr(feedback, "block_reason", None))
+        if block and block != "BLOCKED_REASON_UNSPECIFIED":
+            raise SafetyBlockedError(
+                f"Gemini blocked the prompt for safety or policy reasons (block_reason={block})", reason=block
+            )
+
+        candidates = getattr(response, "candidates", None) or []
+        if not candidates:
+            raise NoImageReturnedError("Gemini returned no candidates and no image")
+        candidate = candidates[0]
+        finish = _reason_name(getattr(candidate, "finish_reason", None))
+        if finish in SAFETY_REASONS:
+            raise SafetyBlockedError(
+                f"Gemini withheld the image for safety reasons (finish_reason={finish})",
+                reason=finish,
+            )
+
+        images: list[bytes] = []
+        texts: list[str] = []
+        content = getattr(candidate, "content", None)
+        for part in getattr(content, "parts", None) or []:
+            inline_data = getattr(part, "inline_data", None)
+            data = getattr(inline_data, "data", None) if inline_data else None
+            if data:
+                images.append(data)
+            text = getattr(part, "text", None)
+            if isinstance(text, str) and text.strip():
+                texts.append(text.strip())
+        if images:
+            return images
+
+        if finish is not None and finish not in NORMAL_FINISH:
+            raise NoImageReturnedError(
+                f"Gemini stopped without an image (finish_reason={finish})",
+                finish_reason=finish,
+            )
+        said = " ".join(texts)[:200]
+        raise NoImageReturnedError(
+            "Gemini returned no image" + (f"; it replied: {said}" if said else ""),
+            finish_reason=finish,
+        )
+
+    # --- Files API (legacy upload_file tool and file_id edits; removed in T7) -----
+
+    def upload_file(self, file_path: str, _display_name: str | None = None) -> Any:
+        """Upload file to Gemini Files API (``display_name`` is not supported by the API)."""
         try:
-            # Gemini Files API only accepts file parameter
             return self.client.files.upload(file=file_path)
         except Exception as e:
             self.logger.error(f"File upload error: {e}")
             raise
 
-    def get_file_metadata(self, file_name: str):
+    def get_file_metadata(self, file_name: str) -> Any:
         """Get file metadata from Gemini Files API."""
         try:
             return self.client.files.get(name=file_name)

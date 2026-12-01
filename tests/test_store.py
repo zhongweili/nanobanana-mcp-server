@@ -336,19 +336,26 @@ def test_expiry_keeps_file_shared_by_a_live_row(root: Path, clock: Clock) -> Non
     assert f.is_file()
 
 
-def test_lazy_hourly_purge_on_read(root: Path, clock: Clock) -> None:
+def test_reads_hide_expired_rows_and_never_purge(root: Path, clock: Clock) -> None:
+    # Purging is the lifespan task's job (AppServices.purge_loop, see
+    # tests/test_engine.py); a read only hides what has expired.
     s = ImageStore(root, retention_days=1, clock=clock)
     rec = s.store_bytes(png())
     other = s.store_bytes(png())
     clock.now = T0 + timedelta(hours=23, minutes=50)
     assert s.purge_expired() == 0
 
-    clock.now = T0 + timedelta(days=1, minutes=10)  # rec expired, last purge 20 min ago
+    clock.now = T0 + timedelta(days=1, minutes=10)  # rec expired
     assert s.get(rec.image_id) is None  # hidden at once...
-    assert s.state.get_image(rec.image_id) is not None  # ...but not yet purged
+    assert s.state.get_image(rec.image_id) is not None  # ...but not purged by the read
 
-    clock.now = T0 + timedelta(days=1, minutes=55)  # an hour after the last purge
+    clock.now = T0 + timedelta(days=3)  # however long, reads still do not purge
     s.get(other.image_id)
+    s.read_image(other.image_id)
+    assert s.state.get_image(rec.image_id) is not None
+    assert (root / rec.storage_key).exists()
+
+    assert s.purge_expired() == 2
     assert s.state.get_image(rec.image_id) is None
     assert not (root / rec.storage_key).exists()
 
@@ -549,6 +556,40 @@ def test_delete_never_removes_state_db(root: Path, name: str) -> None:
     assert f.exists()
 
 
+@pytest.mark.parametrize(
+    "key", [".nanobanana/STATE.DB", ".NANOBANANA/state.db", ".nanobanana/State.db-wal"]
+)
+def test_delete_never_removes_state_db_in_any_case(root: Path, key: str) -> None:
+    s = ImageStore(root)
+    s.store_bytes(png())
+    db_dir = root / ".nanobanana"
+    before = {p.name: p.read_bytes() for p in db_dir.iterdir() if p.is_file()}
+    # The guard itself must refuse, whether or not the filesystem folds case.
+    target = root / key
+    if not target.exists():
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(b"x")
+    assert s.blobs.delete(key) is False
+    assert target.exists()
+    for name, data in before.items():
+        if name.startswith("state.db"):
+            assert (db_dir / name).exists()
+            assert name != "state.db" or (db_dir / name).read_bytes()[:6] == data[:6]
+    assert s.state.journal_mode() == "wal"  # the database is still usable
+
+
+@pytest.mark.parametrize(
+    "key", [".nanobanana", ".NANOBANANA", ".nanobanana/STATE.DB", ".NanoBanana/state.db-shm"]
+)
+def test_write_bytes_refuses_state_dir_and_db_in_any_case(root: Path, key: str) -> None:
+    s = ImageStore(root)
+    db = root / ".nanobanana" / "state.db"
+    db_bytes = db.read_bytes()
+    with pytest.raises(PathEscapeError):
+        s.blobs.write_bytes(key, b"clobber")
+    assert db.read_bytes() == db_bytes
+
+
 def test_only_stale_part_files_are_cleaned(root: Path) -> None:
     s = ImageStore(root)
     tmp = root / ".nanobanana" / "tmp"
@@ -593,13 +634,31 @@ def test_read_thumbnail_regenerates_when_thumb_vanishes(
 
 
 @pytest.fixture
-def attach(monkeypatch: pytest.MonkeyPatch):
-    from nanobanana_mcp_server import services
-    from nanobanana_mcp_server.tools.generate_image import _attach_image_handles
+def attach():
+    """The engine's handle step (ImageEngine._assign_handle) over a metadata list."""
+    from pathlib import Path
+
+    from nanobanana_mcp_server.engine import ImageEngine
 
     def use(s: ImageStore):
-        monkeypatch.setattr(services, "_image_store_service", s)
-        return _attach_image_handles
+        engine = ImageEngine({}, output_dir=str(s.root), store=s)
+
+        def _attach(metadata, *, output_path=None, kind, prompt, model_id, params):
+            for meta in metadata:
+                if not isinstance(meta, dict):
+                    continue
+                path = meta["full_path"]
+                meta["image_id"], meta["uri"] = engine._assign_handle(
+                    path,
+                    Path(path).read_bytes(),
+                    user_owned=bool(output_path) or bool(meta.get("output_path_used")),
+                    kind=kind,
+                    prompt=prompt,
+                    params=params,
+                    model_id=model_id,
+                )
+
+        return _attach
 
     return use
 

@@ -3,12 +3,14 @@ Tool for getting output directory statistics.
 """
 
 import logging
+from pathlib import Path
+from typing import Any
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
 
-from ..services import get_file_image_service
+from ..services import services_from
 
 
 def register_output_stats_tool(server: FastMCP):
@@ -32,8 +34,8 @@ def register_output_stats_tool(server: FastMCP):
         try:
             logger.info("Getting output directory stats")
 
-            file_service = get_file_image_service()
-            stats = file_service.get_output_stats()
+            output_dir = services_from(ctx).server_config.image_output_dir
+            stats = get_output_stats(Path(output_dir))
 
             if "error" in stats:
                 return ToolResult(
@@ -69,3 +71,28 @@ def register_output_stats_tool(server: FastMCP):
         except Exception as e:
             logger.error(f"Failed to get output stats: {e}")
             raise
+
+
+def get_output_stats(output_dir: Path) -> dict[str, Any]:
+    """Count the images directly in the output directory (unchanged from 0.5)."""
+    logger = logging.getLogger(__name__)
+    try:
+        image_files = (
+            list(output_dir.glob("*.png"))
+            + list(output_dir.glob("*.jpg"))
+            + list(output_dir.glob("*.jpeg"))
+        )
+        total_size = sum(f.stat().st_size for f in image_files)
+        return {
+            "output_directory": str(output_dir),
+            "total_images": len(image_files),
+            "total_size_bytes": total_size,
+            "total_size_mb": round(total_size / (1024 * 1024), 2),
+            "recent_images": [
+                str(f.name)
+                for f in sorted(image_files, key=lambda x: x.stat().st_mtime, reverse=True)[:5]
+            ],
+        }
+    except Exception as e:
+        logger.error(f"Failed to get output stats: {e}")
+        return {"output_directory": str(output_dir), "error": str(e)}

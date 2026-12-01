@@ -1,0 +1,548 @@
+"""ImageEngine and GeminiClient on fake Gemini models: concurrency, retries, blocks, lifespan.
+
+Gemini is faked at ``client.aio.models`` (tests/_fakes.py); the retry loop's sleep
+and clock are fakes too, so backoff is asserted exactly and nothing waits.
+Every store lives in ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+import sqlite3
+import time
+from typing import Any
+
+from fastmcp import Client
+from google.genai import errors as genai_errors
+import httpx
+import pytest
+
+from nanobanana_mcp_server.config.settings import (
+    FlashImageConfig,
+    ModelTier,
+    NanoBanana2Config,
+    ProImageConfig,
+    ServerConfig,
+)
+from nanobanana_mcp_server.core.exceptions import (
+    GeminiCallError,
+    NoImageReturnedError,
+    RateLimitedError,
+    SafetyBlockedError,
+    UpstreamServerError,
+    UpstreamTimeoutError,
+)
+from nanobanana_mcp_server.core.server import NanoBananaMCP
+from nanobanana_mcp_server.engine import ImageEngine, InputImage
+from nanobanana_mcp_server.services.gemini_client import RetryPolicy
+from nanobanana_mcp_server.store import ImageStore
+from tests._fakes import (
+    FakeModels,
+    RecordingSleep,
+    blocked_response,
+    fake_gemini_client,
+    fake_services,
+    image_response,
+    models_of,
+    png_bytes,
+)
+
+pytestmark = pytest.mark.unit
+
+
+def api_error(code: int, status: str = "ERR") -> genai_errors.APIError:
+    cls = genai_errors.ServerError if code >= 500 else genai_errors.ClientError
+    return cls(code, {"error": {"code": code, "message": f"boom {code}", "status": status}})
+
+
+def colored(i: int) -> bytes:
+    return png_bytes((8, 8), (10 * i, 20, 30))
+
+
+def engine_for(models: FakeModels, tmp_path: Path, **kw: Any) -> ImageEngine:
+    client = fake_gemini_client(NanoBanana2Config(), models, policy=kw.pop("policy", None),
+                                sleep=kw.pop("sleep", None))
+    return ImageEngine({ModelTier.NB2: client}, output_dir=str(tmp_path / "out"), **kw)
+
+
+def run(coro):
+    return asyncio.run(coro)
+
+
+# --- concurrency and ordering ---------------------------------------------------------
+
+
+def test_n_requests_run_concurrently_and_keep_request_order(tmp_path: Path) -> None:
+    in_flight = 0
+    peak = 0
+    started: list[int] = []
+
+    async def scripted(i: int, delay: float):
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        started.append(i)
+        await asyncio.sleep(delay)
+        in_flight -= 1
+        return image_response(colored(i))
+
+    # Later requests finish first; results must still follow request order.
+    models = FakeModels([lambda i=i: scripted(i, 0.04 - 0.01 * i) for i in range(4)])
+    engine = engine_for(models, tmp_path)
+    result = run(engine.generate(tier=ModelTier.NB2, prompt="x", n=4))
+
+    assert peak == 4
+    assert len(models.calls) == 4
+    assert [m["response_index"] for m in result.metadata] == [1, 2, 3, 4]
+    stored = [Path(m["full_path"]).read_bytes() for m in result.metadata]
+    assert stored == [colored(i) for i in range(4)]
+    assert result.errors == []
+
+
+def test_max_concurrency_bounds_requests_in_flight(tmp_path: Path) -> None:
+    in_flight = 0
+    peak = 0
+
+    async def slow():
+        nonlocal in_flight, peak
+        in_flight += 1
+        peak = max(peak, in_flight)
+        await asyncio.sleep(0.01)
+        in_flight -= 1
+        return image_response(png_bytes())
+
+    models = FakeModels(default=slow)
+    engine = engine_for(models, tmp_path, max_concurrency=2)
+    result = run(engine.generate(tier=ModelTier.NB2, prompt="x", n=4))
+    assert peak == 2
+    assert len(result.images) == 4
+
+
+def test_one_failed_request_does_not_sink_the_others(tmp_path: Path) -> None:
+    models = FakeModels(
+        [image_response(colored(1)), api_error(400, "INVALID_ARGUMENT"), image_response(colored(3))]
+    )
+    engine = engine_for(models, tmp_path)
+    result = run(engine.generate(tier=ModelTier.NB2, prompt="x", n=3))
+
+    assert [m["response_index"] for m in result.metadata] == [1, 3]
+    assert [Path(m["full_path"]).read_bytes() for m in result.metadata] == [colored(1), colored(3)]
+    assert len(result.errors) == 1 and isinstance(result.errors[0], GeminiCallError)
+    assert result.requested == 3
+
+
+def test_every_request_failing_raises_the_first_error(tmp_path: Path) -> None:
+    models = FakeModels([blocked_response("SAFETY"), api_error(400)])
+    engine = engine_for(models, tmp_path)
+    with pytest.raises(SafetyBlockedError):
+        run(engine.generate(tier=ModelTier.NB2, prompt="x", n=2))
+    assert not (tmp_path / "out").exists() or not list((tmp_path / "out").iterdir())
+
+
+def test_multiple_images_in_one_response_keep_their_order(tmp_path: Path) -> None:
+    models = FakeModels([image_response(colored(1), colored(2))])
+    engine = engine_for(models, tmp_path)
+    result = run(engine.generate(tier=ModelTier.NB2, prompt="x", n=1))
+    assert [(m["response_index"], m["image_index"]) for m in result.metadata] == [(1, 1), (1, 2)]
+
+
+# --- retries -----------------------------------------------------------------------------
+
+
+def test_429_is_retried_with_backoff_then_succeeds(tmp_path: Path) -> None:
+    sleep = RecordingSleep()
+    models = FakeModels([api_error(429, "RESOURCE_EXHAUSTED"), image_response(png_bytes())])
+    engine = engine_for(models, tmp_path, sleep=sleep)
+    result = run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+    assert len(result.images) == 1
+    assert len(models.calls) == 2
+    assert sleep.delays == [1.0]
+
+
+@pytest.mark.parametrize("code", [500, 502, 503, 504])
+def test_5xx_is_retried_and_backoff_is_capped(tmp_path: Path, code: int) -> None:
+    sleep = RecordingSleep()
+    policy = RetryPolicy(max_attempts=5, base_delay=1.0, max_delay=3.0, jitter=0.0)
+    models = FakeModels(default=lambda: api_error(code, "UNAVAILABLE"))
+    engine = engine_for(models, tmp_path, sleep=sleep, policy=policy)
+    with pytest.raises(UpstreamServerError) as exc:
+        run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+    assert len(models.calls) == 5
+    assert sleep.delays == [1.0, 2.0, 3.0, 3.0]  # exponential, capped at max_delay
+    assert exc.value.retryable and exc.value.status == code
+
+
+def test_default_policy_makes_at_most_two_retries(tmp_path: Path) -> None:
+    sleep = RecordingSleep()
+    models = FakeModels(default=lambda: api_error(503))
+    engine = engine_for(models, tmp_path, sleep=sleep, policy=RetryPolicy(jitter=0.0))
+    with pytest.raises(UpstreamServerError):
+        run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+    assert len(models.calls) == 3
+    assert sleep.delays == [1.0, 2.0]
+
+
+def test_total_time_limit_stops_retrying(tmp_path: Path) -> None:
+    sleep = RecordingSleep()
+    policy = RetryPolicy(max_attempts=10, base_delay=1.0, max_delay=8.0, total_timeout=2.5,
+                         jitter=0.0)
+    models = FakeModels(default=lambda: api_error(429))
+    engine = engine_for(models, tmp_path, sleep=sleep, policy=policy)
+    with pytest.raises(RateLimitedError):
+        run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+    # Waited 1s; the next wait (2s) would end past the 2.5s limit, so it stops.
+    assert sleep.delays == [1.0]
+    assert len(models.calls) == 2
+
+
+def test_jitter_stays_within_its_bound() -> None:
+    policy = RetryPolicy(base_delay=1.0, max_delay=8.0, jitter=0.1)
+    assert policy.delay(1, 0.0) == 1.0
+    assert policy.delay(1, 1.0) == pytest.approx(1.1)
+    assert policy.delay(10, 1.0) == pytest.approx(8.8)
+
+
+@pytest.mark.parametrize("code", [400, 401, 403, 404])
+def test_non_retryable_errors_fail_immediately(tmp_path: Path, code: int) -> None:
+    sleep = RecordingSleep()
+    models = FakeModels(default=lambda: api_error(code))
+    engine = engine_for(models, tmp_path, sleep=sleep)
+    with pytest.raises(GeminiCallError) as exc:
+        run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+    assert len(models.calls) == 1
+    assert sleep.delays == []
+    assert exc.value.retryable is False
+    assert "test-key" not in str(exc.value)
+
+
+def test_timeouts_are_not_retried(tmp_path: Path) -> None:
+    sleep = RecordingSleep()
+    models = FakeModels(default=lambda: httpx.ReadTimeout("slow"))
+    engine = engine_for(models, tmp_path, sleep=sleep)
+    with pytest.raises(UpstreamTimeoutError):
+        run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+    assert len(models.calls) == 1 and sleep.delays == []
+
+
+def test_total_time_limit_bounds_a_hanging_call(tmp_path: Path) -> None:
+    async def hang():
+        await asyncio.sleep(10)
+
+    client = fake_gemini_client(NanoBanana2Config(), FakeModels(default=hang),
+                                policy=RetryPolicy(total_timeout=0.05))
+    client._clock = time.monotonic  # real clock: asyncio.timeout uses it
+    engine = ImageEngine({ModelTier.NB2: client}, output_dir=str(tmp_path / "out"))
+    with pytest.raises(UpstreamTimeoutError):
+        run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+
+
+# --- safety blocks and finish_reason ---------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "response",
+    [
+        pytest.param(blocked_response("SAFETY"), id="prompt-blocked"),
+        pytest.param(blocked_response("PROHIBITED_CONTENT"), id="prompt-prohibited"),
+        pytest.param(image_response(finish_reason="IMAGE_SAFETY"), id="image-safety"),
+        pytest.param(image_response(png_bytes(), finish_reason="SAFETY"), id="safety-with-image"),
+    ],
+)
+def test_safety_blocks_raise_safety_blocked(tmp_path: Path, response: Any) -> None:
+    sleep = RecordingSleep()
+    engine = engine_for(FakeModels([response]), tmp_path, sleep=sleep)
+    with pytest.raises(SafetyBlockedError) as exc:
+        run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+    assert exc.value.code == "safety_blocked" and exc.value.reason
+    assert sleep.delays == []  # never retried
+
+
+@pytest.mark.parametrize(
+    ("response", "finish", "text"),
+    [
+        (image_response(finish_reason="MAX_TOKENS"), "MAX_TOKENS", None),
+        (image_response(finish_reason="IMAGE_OTHER"), "IMAGE_OTHER", None),
+        (image_response(finish_reason="NO_IMAGE"), "NO_IMAGE", None),
+        (image_response(finish_reason="STOP", text="I cannot draw that."), "STOP",
+         "I cannot draw that."),
+        (type("R", (), {"prompt_feedback": None, "candidates": []})(), None, None),
+    ],
+)
+def test_abnormal_finish_is_an_error_not_an_empty_result(
+    tmp_path: Path, response: Any, finish: str | None, text: str | None
+) -> None:
+    engine = engine_for(FakeModels([response]), tmp_path)
+    with pytest.raises(NoImageReturnedError) as exc:
+        run(engine.generate(tier=ModelTier.NB2, prompt="x"))
+    assert exc.value.finish_reason == finish
+    if text:
+        assert text in str(exc.value)
+
+
+def test_finish_reason_enum_values_are_understood(tmp_path: Path) -> None:
+    from google.genai import types as gx
+
+    ok = engine_for(FakeModels([image_response(png_bytes(), finish_reason=gx.FinishReason.STOP)]),
+                    tmp_path)
+    assert len(run(ok.generate(tier=ModelTier.NB2, prompt="x")).images) == 1
+    blocked = engine_for(
+        FakeModels([image_response(finish_reason=gx.FinishReason.IMAGE_PROHIBITED_CONTENT)]),
+        tmp_path,
+    )
+    with pytest.raises(SafetyBlockedError):
+        run(blocked.generate(tier=ModelTier.NB2, prompt="x"))
+
+
+# --- request mapping ---------------------------------------------------------------------
+
+
+def test_system_instruction_goes_into_the_config_field(tmp_path: Path) -> None:
+    services = fake_services(tmp_path)
+    for tier in (ModelTier.FLASH, ModelTier.PRO, ModelTier.NB2):
+        run(services.engine.generate(tier=tier, prompt="a cube", system_instruction="moody"))
+        call = models_of(services, tier).calls[-1]
+        assert call["config"].system_instruction == "moody"
+        assert "moody" not in [c for c in call["contents"] if isinstance(c, str)]
+
+
+def test_no_system_instruction_leaves_the_field_empty(tmp_path: Path) -> None:
+    services = fake_services(tmp_path)
+    run(services.engine.generate(tier=ModelTier.NB2, prompt="a cube", enable_grounding=False))
+    call = models_of(services, ModelTier.NB2).calls[-1]
+    assert call["config"].system_instruction is None
+    # The old prompt-prefix grounding hint is gone; grounding is a real tool now.
+    assert all("real-world knowledge" not in str(c) for c in call["contents"])
+
+
+@pytest.mark.parametrize(
+    ("tier", "enabled", "expect_search"),
+    [
+        (ModelTier.NB2, True, True),
+        (ModelTier.PRO, True, True),
+        (ModelTier.NB2, False, False),
+        (ModelTier.PRO, False, False),
+        (ModelTier.FLASH, True, False),  # Flash has no grounding support
+    ],
+)
+def test_enable_grounding_passes_the_google_search_tool(
+    tmp_path: Path, tier: ModelTier, enabled: bool, expect_search: bool
+) -> None:
+    services = fake_services(tmp_path)
+    result = run(services.engine.generate(tier=tier, prompt="x", enable_grounding=enabled))
+    config = models_of(services, tier).calls[-1]["config"]
+    tools = config.tools or []
+    assert bool([t for t in tools if t.google_search is not None]) is expect_search
+    if tier != ModelTier.FLASH:
+        assert result.metadata[0]["grounding_enabled"] is expect_search
+
+
+def test_tier_parameter_mapping(tmp_path: Path) -> None:
+    services = fake_services(tmp_path)
+    run(services.engine.generate(tier=ModelTier.PRO, prompt="x", resolution="4k",
+                                 thinking_level="high", aspect_ratio="16:9"))
+    run(services.engine.generate(tier=ModelTier.NB2, prompt="x", resolution="2k",
+                                 thinking_level="low"))
+    run(services.engine.generate(tier=ModelTier.FLASH, prompt="x", resolution="4k",
+                                 negative_prompt="blur"))
+    pro = models_of(services, ModelTier.PRO).calls[-1]
+    nb2 = models_of(services, ModelTier.NB2).calls[-1]
+    flash = models_of(services, ModelTier.FLASH).calls[-1]
+    assert pro["model"] == ProImageConfig().model_name
+    assert pro["config"].image_config.image_size == "4K"
+    assert pro["config"].thinking_config is None
+    assert nb2["config"].image_config.image_size == "2K"
+    assert nb2["config"].thinking_config.thinking_level.name == "LOW"
+    assert flash["model"] == FlashImageConfig().model_name
+    assert flash["config"].image_config is None  # Flash takes no resolution
+    assert flash["contents"][-1] == "x\n\nConstraints (avoid): blur"
+
+
+def test_pro_rejects_extreme_aspect_ratio_before_calling(tmp_path: Path) -> None:
+    from nanobanana_mcp_server.core.exceptions import ValidationError
+
+    services = fake_services(tmp_path)
+    with pytest.raises(ValidationError):
+        run(services.engine.generate(tier=ModelTier.PRO, prompt="x", aspect_ratio="8:1"))
+    assert models_of(services, ModelTier.PRO).calls == []
+
+
+def test_edit_sends_image_then_instruction(tmp_path: Path) -> None:
+    services = fake_services(tmp_path)
+    src = png_bytes((16, 16))
+    result = run(services.engine.edit(tier=ModelTier.NB2, instruction="add a hat",
+                                      source=InputImage(data=src, mime_type="image/png")))
+    call = models_of(services, ModelTier.NB2).calls[-1]
+    assert call["contents"][0].inline_data.data == src
+    assert call["contents"][1].startswith("add a hat")
+    assert result.metadata[0]["type"] == "edit"
+
+
+# --- cancellation --------------------------------------------------------------------------
+
+
+def test_cancelling_generate_cancels_every_request_and_writes_nothing(tmp_path: Path) -> None:
+    started = 0
+    cancelled = 0
+
+    async def hang():
+        nonlocal started, cancelled
+        started += 1
+        try:
+            await asyncio.sleep(10)
+        except asyncio.CancelledError:
+            cancelled += 1
+            raise
+
+    engine = engine_for(FakeModels(default=hang), tmp_path)
+
+    async def scenario():
+        task = asyncio.create_task(engine.generate(tier=ModelTier.NB2, prompt="x", n=3))
+        while started < 3:
+            await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(scenario())
+    assert (started, cancelled) == (3, 3)
+    assert not (tmp_path / "out").exists()
+
+
+def test_cancelling_during_backoff_stops_retrying(tmp_path: Path) -> None:
+    models = FakeModels(default=lambda: api_error(503))
+    client = fake_gemini_client(NanoBanana2Config(), models, policy=RetryPolicy(base_delay=10))
+    client._sleep = asyncio.sleep  # a real, cancellable wait
+    engine = ImageEngine({ModelTier.NB2: client}, output_dir=str(tmp_path / "out"))
+
+    async def scenario():
+        task = asyncio.create_task(engine.generate(tier=ModelTier.NB2, prompt="x"))
+        while not models.calls:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0.01)  # now inside the 10s backoff
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    run(scenario())
+    assert len(models.calls) == 1
+
+
+# --- handles ---------------------------------------------------------------------------------
+
+
+def test_images_get_handles_in_the_store(tmp_path: Path) -> None:
+    store = ImageStore(tmp_path / "out")
+    try:
+        services = fake_services(tmp_path, store=store)
+        result = run(services.engine.generate(tier=ModelTier.NB2, prompt="x", n=2))
+        for meta in result.metadata:
+            rec = store.get(meta["image_id"])
+            assert rec is not None and meta["uri"] == rec.uri
+            assert rec.storage_key == Path(meta["full_path"]).name  # registered in place
+    finally:
+        store.close()
+
+
+def test_without_a_store_images_are_still_written(tmp_path: Path) -> None:
+    services = fake_services(tmp_path, store=None)
+    result = run(services.engine.generate(tier=ModelTier.NB2, prompt="x"))
+    assert Path(result.metadata[0]["full_path"]).is_file()
+    assert result.metadata[0]["image_id"] is None and result.metadata[0]["uri"] is None
+
+
+# --- lifespan: injection, purge task, shutdown --------------------------------------------------
+
+
+def test_lifespan_opens_store_runs_purge_and_closes_it(tmp_path: Path) -> None:
+    purges: list[int] = []
+    opened: list[ImageStore] = []
+
+    def opener() -> ImageStore:
+        store = ImageStore(tmp_path / "root")
+        real = store.purge_expired
+
+        def counting() -> int:
+            purges.append(1)
+            return real()
+
+        store.purge_expired = counting  # type: ignore[method-assign]
+        opened.append(store)
+        return store
+
+    services = fake_services(tmp_path)
+    services.store_opener = opener
+    services.purge_interval = 0.01
+
+    async def scenario():
+        async with services.running():
+            assert services.store is opened[-1] and services.engine.store is opened[-1]
+            while len(purges) < 3:  # at start, then every interval
+                await asyncio.sleep(0.005)
+            task = services._purge_task
+            assert task is not None and not task.done()
+        assert task.cancelled()
+        assert services.store is None and services.engine.store is None
+
+    run(scenario())
+    with pytest.raises(sqlite3.ProgrammingError):  # connection closed on exit
+        opened[0].state.journal_mode()
+
+    run(scenario())  # a second lifespan reopens a fresh store
+    assert len(opened) == 2
+
+
+def test_lifespan_keeps_a_caller_supplied_store_open(tmp_path: Path) -> None:
+    store = ImageStore(tmp_path / "root")
+    services = fake_services(tmp_path, store=store)
+
+    async def scenario():
+        async with services.running():
+            pass
+
+    run(scenario())
+    assert services.store is store
+    assert store.state.journal_mode() == "wal"
+    store.close()
+
+
+def test_store_open_failure_leaves_generation_working(tmp_path: Path) -> None:
+    def broken() -> ImageStore:
+        raise OSError("disk full")
+
+    services = fake_services(tmp_path)
+    services.store_opener = broken
+
+    async def scenario():
+        async with services.running():
+            return await services.engine.generate(tier=ModelTier.NB2, prompt="x")
+
+    result = run(scenario())
+    assert result.metadata[0]["image_id"] is None
+
+
+@pytest.mark.asyncio
+async def test_tool_reaches_services_through_the_lifespan(tmp_path: Path) -> None:
+    app = NanoBananaMCP(ServerConfig())
+    models = FakeModels(
+        [image_response(colored(1)), api_error(400), image_response(colored(3))]
+    )
+    app.services = fake_services(tmp_path, models=models)
+    async with Client(app.server) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "x", "n": 3, "model_tier": "nb2"}
+        )
+    assert result.structured_content["requested"] == 3
+    assert result.structured_content["returned"] == 2
+    assert "1 of 3 request(s) failed" in result.content[0].text
+
+
+@pytest.mark.asyncio
+async def test_tool_reports_safety_block_as_an_error(tmp_path: Path) -> None:
+    from fastmcp.exceptions import ToolError
+
+    app = NanoBananaMCP(ServerConfig())
+    app.services = fake_services(tmp_path, models=FakeModels([blocked_response("SAFETY")]))
+    async with Client(app.server) as client:
+        with pytest.raises(ToolError, match="safety"):
+            await client.call_tool("generate_image", {"prompt": "x", "model_tier": "nb2"})

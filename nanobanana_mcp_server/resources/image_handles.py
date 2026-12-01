@@ -33,12 +33,15 @@ def _not_found(uri: str) -> ValidationError:
 
 
 def _store(uri: str) -> ImageStore:
-    from ..services import get_image_store
+    from ..services import services_from
 
     try:
-        return get_image_store()
+        store = services_from().store
     except RuntimeError as e:
         raise _not_found(uri) from e
+    if store is None:
+        raise _not_found(uri)
+    return store
 
 
 def _result(content: ResourceContent) -> ResourceResult:

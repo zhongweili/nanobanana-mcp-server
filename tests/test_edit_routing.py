@@ -1,79 +1,18 @@
+"""generate_image routes each mode and tier to the right model, through the real engine.
+
+Gemini is faked at ``client.aio.models`` (tests/_fakes.py); nothing leaves the process.
+"""
+
+import asyncio
 import os
 
 from fastmcp import FastMCP
-from fastmcp.utilities.types import Image as MCPImage
+from google.genai import types as gx
 import pytest
 
+from nanobanana_mcp_server.config.settings import ModelTier
+from tests._fakes import ctx_for, fake_services, models_of
 from tests._helpers import registered_tools
-
-
-class _FakeModelSelector:
-    def __init__(self, *, selected_service, selected_tier, model_id: str, name: str):
-        self._selected_service = selected_service
-        self._selected_tier = selected_tier
-        self._model_id = model_id
-        self._name = name
-
-    def select_model(self, *args, **kwargs):
-        return self._selected_service, self._selected_tier
-
-    def get_model_info(self, tier):
-        # Tool uses this for the summary/structured response.
-        return {"tier": tier.value, "name": self._name, "model_id": self._model_id, "emoji": "🧪"}
-
-
-class _FakeProLikeService:
-    def __init__(self):
-        self.calls = []
-
-    def generate_images(self, **kwargs):
-        self.calls.append(("generate", kwargs))
-        return [MCPImage(data=b"thumb", format="jpeg")], [
-            {
-                "full_path": os.path.join(os.getcwd(), "out.png"),
-                "width": 1,
-                "height": 1,
-                "size_bytes": 4,
-            }
-        ]
-
-    def edit_images(self, **kwargs):
-        self.calls.append(("edit", kwargs))
-        return [MCPImage(data=b"thumb", format="jpeg")], [
-            {
-                "full_path": os.path.join(os.getcwd(), "out.png"),
-                "width": 1,
-                "height": 1,
-                "size_bytes": 4,
-            }
-        ]
-
-
-class _FakeEnhancedImageService:
-    def __init__(self):
-        self.calls = []
-
-    def edit_image_by_file_id(self, **kwargs):
-        self.calls.append(("file_id", kwargs))
-        return [MCPImage(data=b"thumb", format="jpeg")], [
-            {
-                "full_path": os.path.join(os.getcwd(), "out.png"),
-                "width": 1,
-                "height": 1,
-                "size_bytes": 4,
-            }
-        ]
-
-    def edit_image_by_path(self, **kwargs):
-        self.calls.append(("path", kwargs))
-        return [MCPImage(data=b"thumb", format="jpeg")], [
-            {
-                "full_path": os.path.join(os.getcwd(), "out.png"),
-                "width": 1,
-                "height": 1,
-                "size_bytes": 4,
-            }
-        ]
 
 
 class _FakeFilesAPIService:
@@ -94,32 +33,25 @@ def _get_generate_image_fn():
     return tool.fn
 
 
+def _call(services, **kwargs):
+    return asyncio.run(_get_generate_image_fn()(_ctx=ctx_for(services), **kwargs))
+
+
+def _other_tiers_untouched(services, tier: ModelTier) -> None:
+    for other in ModelTier:
+        if other not in (tier, ModelTier.AUTO):
+            assert models_of(services, other).calls == []
+
+
 @pytest.mark.unit
-def test_edit_mode_pro_routes_to_selected_service_for_path(monkeypatch, tmp_path):
-    from nanobanana_mcp_server.config.settings import ModelTier
-
-    gen_fn = _get_generate_image_fn()
-
+def test_edit_mode_pro_routes_to_selected_service_for_path(tmp_path):
     src = tmp_path / "src.png"
     src.write_bytes(b"not-a-real-png-but-ok-for-tool")
     out = tmp_path / "out.png"
+    services = fake_services(tmp_path)
 
-    pro_service = _FakeProLikeService()
-    enhanced = _FakeEnhancedImageService()
-    model_selector = _FakeModelSelector(
-        selected_service=pro_service,
-        selected_tier=ModelTier.PRO,
-        model_id="gemini-3-pro-image-preview",
-        name="Gemini 3 Pro Image",
-    )
-
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_model_selector", lambda: model_selector)
-    monkeypatch.setattr(
-        "nanobanana_mcp_server.tools.generate_image._get_enhanced_image_service",
-        lambda: enhanced,
-    )
-
-    result = gen_fn(
+    result = _call(
+        services,
         prompt="make it cooler",
         mode="edit",
         model_tier="pro",
@@ -128,41 +60,28 @@ def test_edit_mode_pro_routes_to_selected_service_for_path(monkeypatch, tmp_path
         thinking_level="high",
     )
 
-    assert pro_service.calls, "Expected Pro-like service to be called"
-    assert enhanced.calls == []
-    assert pro_service.calls[0][0] == "edit"
-    assert pro_service.calls[0][1]["output_path"] == str(out)
+    calls = models_of(services, ModelTier.PRO).calls
+    assert calls, "Expected the Pro model to be called"
+    _other_tiers_untouched(services, ModelTier.PRO)
+    assert calls[0]["model"] == "gemini-3-pro-image-preview"
+    assert calls[0]["contents"][0].inline_data.data == src.read_bytes()
+    assert calls[0]["config"].thinking_config is None  # Pro does not take thinking_level
+    assert out.is_file()
+    assert result.structured_content["images"][0]["full_path"] == str(out.resolve())
+    assert result.structured_content["mode"] == "edit"
     assert result.structured_content["model_tier"] == "pro"
     assert result.structured_content["model_id"] == "gemini-3-pro-image-preview"
 
 
 @pytest.mark.unit
-def test_edit_mode_nb2_routes_to_selected_service_for_file_id(monkeypatch, tmp_path):
-    from nanobanana_mcp_server.config.settings import ModelTier
-
-    gen_fn = _get_generate_image_fn()
-
-    nb2_service = _FakeProLikeService()
-    enhanced = _FakeEnhancedImageService()
-    model_selector = _FakeModelSelector(
-        selected_service=nb2_service,
-        selected_tier=ModelTier.NB2,
-        model_id="gemini-3.1-flash-image-preview",
-        name="Gemini 3.1 Flash Image",
-    )
+def test_edit_mode_nb2_routes_to_selected_service_for_file_id(tmp_path):
     files_api = _FakeFilesAPIService()
-
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_model_selector", lambda: model_selector)
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_files_api_service", lambda: files_api)
-    monkeypatch.setattr(
-        "nanobanana_mcp_server.tools.generate_image._get_enhanced_image_service",
-        lambda: enhanced,
-    )
-
+    services = fake_services(tmp_path, files_api=files_api)
     out_dir = tmp_path / "edits"
     out_dir.mkdir()
 
-    result = gen_fn(
+    result = _call(
+        services,
         prompt="add a hat",
         mode="edit",
         model_tier="nb2",
@@ -172,42 +91,29 @@ def test_edit_mode_nb2_routes_to_selected_service_for_file_id(monkeypatch, tmp_p
     )
 
     assert files_api.calls == ["files/abc123"]
-    assert nb2_service.calls, "Expected NB2 service to be called"
-    assert enhanced.calls == []
-    assert nb2_service.calls[0][0] == "edit"
-    assert nb2_service.calls[0][1]["file_data_part"]["file_data"]["uri"].startswith("https://")
-    assert nb2_service.calls[0][1]["output_path"].startswith(str(out_dir))
-    assert nb2_service.calls[0][1]["thinking_level"].value == "high"
+    calls = models_of(services, ModelTier.NB2).calls
+    assert calls, "Expected the NB2 model to be called"
+    _other_tiers_untouched(services, ModelTier.NB2)
+    part = calls[0]["contents"][0]
+    assert part.file_data.file_uri.startswith("https://")
+    assert calls[0]["config"].thinking_config.thinking_level == gx.ThinkingLevel.HIGH
+    meta = result.structured_content["images"][0]
+    assert meta["full_path"].startswith(str(out_dir.resolve()))
+    assert meta["parent_file_id"] == "files/abc123"
     assert result.structured_content["model_tier"] == "nb2"
     assert result.structured_content["model_id"] == "gemini-3.1-flash-image-preview"
     assert result.structured_content["thinking_level"] == "high"
 
 
 @pytest.mark.unit
-def test_edit_mode_flash_routes_to_enhanced_service(monkeypatch, tmp_path):
-    from nanobanana_mcp_server.config.settings import ModelTier
-
-    gen_fn = _get_generate_image_fn()
-
+def test_edit_mode_flash_routes_to_enhanced_service(tmp_path):
     src = tmp_path / "src.png"
     src.write_bytes(b"x")
     out = tmp_path / "out.png"
+    services = fake_services(tmp_path)
 
-    enhanced = _FakeEnhancedImageService()
-    model_selector = _FakeModelSelector(
-        selected_service=object(),  # unused
-        selected_tier=ModelTier.FLASH,
-        model_id="gemini-2.5-flash-image",
-        name="Gemini 2.5 Flash Image",
-    )
-
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_model_selector", lambda: model_selector)
-    monkeypatch.setattr(
-        "nanobanana_mcp_server.tools.generate_image._get_enhanced_image_service",
-        lambda: enhanced,
-    )
-
-    result = gen_fn(
+    result = _call(
+        services,
         prompt="brighten it",
         mode="edit",
         model_tier="flash",
@@ -215,37 +121,23 @@ def test_edit_mode_flash_routes_to_enhanced_service(monkeypatch, tmp_path):
         output_path=str(out),
     )
 
-    assert enhanced.calls and enhanced.calls[0][0] == "path"
-    assert enhanced.calls[0][1]["output_path"] == str(out)
+    calls = models_of(services, ModelTier.FLASH).calls
+    assert calls and calls[0]["contents"][1] == "brighten it"  # Flash sends the bare instruction
+    _other_tiers_untouched(services, ModelTier.FLASH)
+    assert out.is_file()
+    assert result.structured_content["images"][0]["source_path"] == str(src.resolve())
     assert result.structured_content["model_tier"] == "flash"
     assert result.structured_content["model_id"] == "gemini-2.5-flash-image"
 
 
 @pytest.mark.unit
-def test_generate_mode_nb2_routes_thinking_and_extreme_aspect_ratio(monkeypatch, tmp_path):
-    from nanobanana_mcp_server.config.settings import ModelTier
-
-    gen_fn = _get_generate_image_fn()
-
-    nb2_service = _FakeProLikeService()
-    enhanced = _FakeEnhancedImageService()
-    model_selector = _FakeModelSelector(
-        selected_service=nb2_service,
-        selected_tier=ModelTier.NB2,
-        model_id="gemini-3.1-flash-image-preview",
-        name="Gemini 3.1 Flash Image",
-    )
-
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_model_selector", lambda: model_selector)
-    monkeypatch.setattr(
-        "nanobanana_mcp_server.tools.generate_image._get_enhanced_image_service",
-        lambda: enhanced,
-    )
-
+def test_generate_mode_nb2_routes_thinking_and_extreme_aspect_ratio(tmp_path):
+    services = fake_services(tmp_path)
     out_dir = tmp_path / "generated"
     out_dir.mkdir()
 
-    result = gen_fn(
+    result = _call(
+        services,
         prompt="make a panorama",
         mode="generate",
         model_tier="nb2",
@@ -254,10 +146,11 @@ def test_generate_mode_nb2_routes_thinking_and_extreme_aspect_ratio(monkeypatch,
         output_path=str(out_dir) + os.sep,
     )
 
-    assert nb2_service.calls, "Expected NB2 service to be called"
-    assert nb2_service.calls[0][0] == "generate"
-    assert nb2_service.calls[0][1]["thinking_level"].value == "high"
-    assert nb2_service.calls[0][1]["aspect_ratio"] == "4:1"
+    calls = models_of(services, ModelTier.NB2).calls
+    assert calls, "Expected the NB2 model to be called"
+    config = calls[0]["config"]
+    assert config.thinking_config.thinking_level == gx.ThinkingLevel.HIGH
+    assert config.image_config.aspect_ratio == "4:1"
     assert result.structured_content["model_tier"] == "nb2"
     assert result.structured_content["thinking_level"] == "high"
     assert result.structured_content["aspect_ratio"] == "4:1"

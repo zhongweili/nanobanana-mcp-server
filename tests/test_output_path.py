@@ -273,53 +273,35 @@ class TestOutputPathToolParameter:
         assert "output_path" not in required
 
 
-class TestEnhancedImageServiceOutputPath:
-    """Test output_path in EnhancedImageService."""
+class TestEngineOutputPath:
+    """output_path reaches every step of ImageEngine that names or writes a file."""
 
-    def test_generate_images_accepts_output_path(self):
-        """Verify generate_images method accepts output_path parameter."""
+    @pytest.mark.parametrize("method", ["generate", "edit", "_run", "_persist_all", "_persist_one"])
+    def test_method_accepts_output_path(self, method):
         import inspect
 
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
+        from nanobanana_mcp_server.engine import ImageEngine
 
-        sig = inspect.signature(EnhancedImageService.generate_images)
+        sig = inspect.signature(getattr(ImageEngine, method))
         assert "output_path" in sig.parameters
 
-    def test_edit_image_by_file_id_accepts_output_path(self):
-        """Verify edit_image_by_file_id accepts output_path parameter."""
-        import inspect
+    def test_multi_image_output_path_gets_indexed_names(self, tmp_path):
+        """n images to one file path: out.png, out_2.png, ... in request order."""
+        import asyncio
 
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
+        from nanobanana_mcp_server.config.settings import ModelTier
+        from tests._fakes import fake_services
 
-        sig = inspect.signature(EnhancedImageService.edit_image_by_file_id)
-        assert "output_path" in sig.parameters
-
-    def test_edit_image_by_path_accepts_output_path(self):
-        """Verify edit_image_by_path accepts output_path parameter."""
-        import inspect
-
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
-
-        sig = inspect.signature(EnhancedImageService.edit_image_by_path)
-        assert "output_path" in sig.parameters
-
-    def test_process_generated_image_accepts_output_path(self):
-        """Verify _process_generated_image accepts output_path parameter."""
-        import inspect
-
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
-
-        sig = inspect.signature(EnhancedImageService._process_generated_image)
-        assert "output_path" in sig.parameters
-
-    def test_process_edited_image_accepts_output_path(self):
-        """Verify _process_edited_image accepts output_path parameter."""
-        import inspect
-
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
-
-        sig = inspect.signature(EnhancedImageService._process_edited_image)
-        assert "output_path" in sig.parameters
+        services = fake_services(tmp_path)
+        target = tmp_path / "shots" / "out.png"
+        result = asyncio.run(
+            services.engine.generate(
+                tier=ModelTier.NB2, prompt="x", n=3, output_path=str(target)
+            )
+        )
+        names = [Path(m["full_path"]).name for m in result.metadata]
+        assert names == ["out.png", "out_2.png", "out_3.png"]
+        assert [m["response_index"] for m in result.metadata] == [1, 2, 3]
 
 
 class TestOutputPathEdgeCases:

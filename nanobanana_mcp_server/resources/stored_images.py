@@ -8,8 +8,16 @@ from typing import Dict, Any
 import logging
 import base64
 
-from ..services import get_image_storage_service
+from ..services import services_from
 from ..core.exceptions import ValidationError
+
+
+def _legacy_storage():
+    """Read-only 0.4.7 ``temp_images`` registry of the running server."""
+    storage = services_from().legacy_storage
+    if storage is None:
+        raise RuntimeError("Legacy image storage is not configured")
+    return storage
 
 
 def register_stored_image_resources(server: FastMCP):
@@ -31,7 +39,7 @@ def register_stored_image_resources(server: FastMCP):
         try:
             logger.debug(f"Serving full image: {image_id}")
 
-            storage_service = get_image_storage_service()
+            storage_service = _legacy_storage()
 
             # Get image info
             info = storage_service.get_image_info(image_id)
@@ -88,7 +96,7 @@ def register_stored_image_resources(server: FastMCP):
         try:
             logger.debug(f"Serving thumbnail: {image_id}")
 
-            storage_service = get_image_storage_service()
+            storage_service = _legacy_storage()
 
             # Get image info
             info = storage_service.get_image_info(image_id)
@@ -141,7 +149,7 @@ def register_stored_image_resources(server: FastMCP):
         logger = logging.getLogger(__name__)
 
         try:
-            storage_service = get_image_storage_service()
+            storage_service = _legacy_storage()
 
             # Get all images
             images = storage_service.list_images(include_expired=False)

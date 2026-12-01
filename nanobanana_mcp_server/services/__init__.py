@@ -1,20 +1,34 @@
-"""Service registry for dependency injection."""
+"""Application services, built once by the app factory and injected through the lifespan.
 
+There are no module-level service instances (design 4.1). ``build_services()``
+constructs an ``AppServices``; ``NanoBananaMCP`` runs ``AppServices.running()``
+as its FastMCP lifespan, which opens the handle store, runs the expiry purge as a
+background task (at start, then hourly), and on exit cancels the task and closes
+the SQLite connection. Tools and resources fetch the container with
+``services_from(ctx)``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+from dataclasses import dataclass, field
 import logging
 import os
-from typing import Optional
+from typing import TYPE_CHECKING, Any
 
 from ..config.settings import (
     FlashImageConfig,
     GeminiConfig,
     ModelSelectionConfig,
+    ModelTier,
     NanoBanana2Config,
     ProImageConfig,
     ServerConfig,
 )
-from ..store import ImageStore, retention_days_from_env
-from .enhanced_image_service import EnhancedImageService
-from .file_image_service import FileImageService
+from ..core.progress_tracker import ProgressTracker
+from ..engine import ImageEngine
+from ..store import PURGE_INTERVAL_SECONDS, ImageStore, retention_days_from_env
 from .file_service import FileService
 from .files_api_service import FilesAPIService
 from .gemini_client import GeminiClient
@@ -22,208 +36,156 @@ from .image_database_service import ImageDatabaseService
 from .image_storage_service import ImageStorageService
 from .maintenance_service import MaintenanceService
 from .model_selector import ModelSelector
-from .pro_image_service import ProImageService
 
-# Global service instances (initialized by the server)
-_gemini_client: GeminiClient | None = None
-_file_image_service: FileImageService | None = None
-_file_service: FileService | None = None
-_enhanced_image_service: EnhancedImageService | None = None
-_files_api_service: FilesAPIService | None = None
-_image_database_service: ImageDatabaseService | None = None
-_image_storage_service: ImageStorageService | None = None
-_maintenance_service: MaintenanceService | None = None
+if TYPE_CHECKING:
+    from collections.abc import AsyncIterator, Callable
 
-_server_config: ServerConfig | None = None
+logger = logging.getLogger(__name__)
 
-# Multi-model support services
-_flash_gemini_client: GeminiClient | None = None
-_pro_gemini_client: GeminiClient | None = None
-_pro_image_service: ProImageService | None = None
-_nb2_gemini_client: GeminiClient | None = None
-_nb2_image_service: ProImageService | None = None
-_model_selector: ModelSelector | None = None
-
-# Image handles and their metadata (state.db under IMAGE_OUTPUT_DIR/.nanobanana)
-_image_store_service: ImageStore | None = None
+LIFESPAN_KEY = "services"
 
 
-def initialize_services(server_config: ServerConfig, gemini_config: GeminiConfig):
-    """Initialize all services with configurations (legacy + multi-model)."""
-    global \
-        _gemini_client, \
-        _file_image_service, \
-        _file_service, \
-        _enhanced_image_service, \
-        _files_api_service, \
-        _image_database_service, \
-        _image_storage_service, \
-        _maintenance_service, \
-        _flash_gemini_client, \
-        _pro_gemini_client, \
-        _pro_image_service, \
-        _nb2_gemini_client, \
-        _nb2_image_service, \
-        _model_selector, \
-        _image_store_service, \
-        _server_config
+@dataclass
+class AppServices:
+    """Everything the tools and resources need, owned by one server instance."""
 
-    _server_config = server_config
+    server_config: ServerConfig
+    engine: ImageEngine
+    selector: ModelSelector
+    progress: ProgressTracker = field(default_factory=ProgressTracker)
+    # Legacy surfaces kept until T7 (upload_file, maintenance, file_id, file:// and progress://).
+    file_service: FileService | None = None
+    files_api: FilesAPIService | None = None
+    maintenance: MaintenanceService | None = None
+    legacy_storage: ImageStorageService | None = None
+    # Handle store: either opened by the lifespan (``store_opener``) or supplied
+    # by the caller (``store``), in which case the caller also closes it.
+    store_opener: Callable[[], ImageStore] | None = None
+    store: ImageStore | None = None
+    purge_interval: float = PURGE_INTERVAL_SECONDS
+    _owns_store: bool = field(default=False, init=False, repr=False)
+    _purge_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
 
-    # Initialize core services (legacy compatibility)
-    _gemini_client = GeminiClient(server_config, gemini_config)
-    _file_image_service = FileImageService(_gemini_client, gemini_config, server_config)
-    _file_service = FileService(_gemini_client)
+    def __post_init__(self) -> None:
+        self.engine.store = self.store
+        if self.engine.progress is None:
+            self.engine.progress = self.progress
 
-    # Initialize enhanced services for workflows.md implementation
-    out_dir = server_config.image_output_dir
-    _image_database_service = ImageDatabaseService(db_path=os.path.join(out_dir, "images.db"))
-    # Legacy store for images from 0.4.7 and earlier. New Pro/NB2 images are
-    # written to out_dir instead; nothing in temp_images is deleted.
-    temp_images_dir = os.path.join(out_dir, "temp_images")
-    _image_storage_service = ImageStorageService(gemini_config, temp_images_dir)
-    _files_api_service = FilesAPIService(_gemini_client, _image_database_service)
-    _enhanced_image_service = EnhancedImageService(
-        _gemini_client, _files_api_service, _image_database_service, gemini_config, out_dir
-    )
-    _maintenance_service = MaintenanceService(_files_api_service, _image_database_service, out_dir)
+    # --- store lifecycle ---------------------------------------------------------
 
-    # Handle store. A failure here must not stop image generation: results then
-    # carry image_id/uri = None and the image resources answer "not found".
-    if _image_store_service is not None:
+    def open_store(self) -> ImageStore | None:
+        """Open the store if it is not open. A failure leaves generation working without handles."""
+        if self.store is None and self.store_opener is not None:
+            try:
+                self.store = self.store_opener()
+                self._owns_store = True
+            except Exception as e:
+                logger.error(f"Image store unavailable: {e}")
+        self.engine.store = self.store
+        return self.store
+
+    def close_store(self) -> None:
+        """Close the store if this object opened it."""
+        store, owned = self.store, self._owns_store
+        if owned:
+            self.store = None
+            self._owns_store = False
+            self.engine.store = None
+            if store is not None:
+                try:
+                    store.close()
+                except Exception as e:
+                    logger.warning(f"Closing the image store failed: {e}")
+
+    async def purge_loop(self) -> None:
+        """Expire images at start, then every ``purge_interval`` seconds (design 4.4)."""
+        while True:
+            store = self.store
+            if store is not None:
+                try:
+                    await asyncio.to_thread(store.purge_expired)
+                except Exception as e:
+                    logger.warning(f"Image expiry purge failed: {e}")
+            await asyncio.sleep(self.purge_interval)
+
+    @contextlib.asynccontextmanager
+    async def running(self) -> AsyncIterator[AppServices]:
+        """Lifespan body: open the store, run the purge task; undo both on exit."""
+        await asyncio.to_thread(self.open_store)
+        self._purge_task = asyncio.create_task(self.purge_loop(), name="nanobanana-purge")
         try:
-            _image_store_service.close()
-        except Exception as e:
-            logging.getLogger(__name__).warning(f"Closing the previous image store failed: {e}")
-    _image_store_service = None
+            yield self
+        finally:
+            task, self._purge_task = self._purge_task, None
+            if task is not None:
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+            self.close_store()
+
+
+def services_from(ctx: Any = None) -> AppServices:
+    """The ``AppServices`` of the running server.
+
+    ``ctx`` is the FastMCP ``Context`` (or anything with ``lifespan_context``);
+    without one, the current request's context is used.
+    """
+    if ctx is None:
+        from fastmcp.server.dependencies import get_context
+
+        try:
+            ctx = get_context()
+        except RuntimeError as e:
+            raise RuntimeError("Services not initialized: no active request context") from e
     try:
-        _image_store_service = ImageStore.open(out_dir, retention_days=retention_days_from_env())
-    except Exception as e:
-        logging.getLogger(__name__).error(f"Image store unavailable at {out_dir}: {e}")
+        services = ctx.lifespan_context.get(LIFESPAN_KEY)
+    except (AttributeError, RuntimeError) as e:
+        raise RuntimeError("Services not initialized: no lifespan context") from e
+    if not isinstance(services, AppServices):
+        raise RuntimeError("Services not initialized: the server lifespan has not started")
+    return services
 
-    # Initialize multi-model support services
-    flash_config = FlashImageConfig.from_env()
-    pro_config = ProImageConfig.from_env()
-    selection_config = ModelSelectionConfig.from_env()
 
-    # Create separate Gemini clients for each model
-    _flash_gemini_client = GeminiClient(server_config, flash_config)
-    _pro_gemini_client = GeminiClient(server_config, pro_config)
+def build_services(
+    server_config: ServerConfig,
+    gemini_config: GeminiConfig | None = None,
+    *,
+    selection_config: ModelSelectionConfig | None = None,
+) -> AppServices:
+    """Construct the services once (app factory). Opens nothing; the lifespan does."""
+    gemini_config = gemini_config or GeminiConfig.from_env()
+    out_dir = server_config.image_output_dir
+    progress = ProgressTracker()
 
-    # Create Pro image service (Flash uses existing _file_image_service)
-    _pro_image_service = ProImageService(
-        _pro_gemini_client, pro_config, _image_storage_service, output_dir=out_dir
+    model_configs: dict[ModelTier, Any] = {
+        ModelTier.FLASH: FlashImageConfig.from_env(),
+        ModelTier.PRO: ProImageConfig.from_env(),
+        ModelTier.NB2: NanoBanana2Config.from_env(),
+    }
+    clients = {tier: GeminiClient(server_config, cfg) for tier, cfg in model_configs.items()}
+    engine = ImageEngine(
+        clients,
+        output_dir=out_dir,
+        progress=progress,
+        max_concurrency=max(1, server_config.max_concurrent_requests),
     )
 
-    # Create NB2 image service (Gemini 3.1 Flash Image — Flash speed + Pro quality)
-    nb2_config = NanoBanana2Config.from_env()
-    _nb2_gemini_client = GeminiClient(server_config, nb2_config)
-    _nb2_image_service = ProImageService(
-        _nb2_gemini_client, nb2_config, _image_storage_service, output_dir=out_dir
+    legacy_client = GeminiClient(server_config, gemini_config)
+    database = ImageDatabaseService(db_path=os.path.join(out_dir, "images.db"))
+    files_api = FilesAPIService(legacy_client, database)
+
+    return AppServices(
+        server_config=server_config,
+        engine=engine,
+        selector=ModelSelector(selection_config or ModelSelectionConfig.from_env(), model_configs),
+        progress=progress,
+        file_service=FileService(legacy_client),
+        files_api=files_api,
+        maintenance=MaintenanceService(files_api, database, out_dir),
+        # 0.4.7 and earlier wrote NB2/Pro images here; read-only since 0.4.8.
+        legacy_storage=ImageStorageService(gemini_config, os.path.join(out_dir, "temp_images")),
+        store_opener=lambda: ImageStore.open(out_dir, retention_days=retention_days_from_env()),
     )
 
-    # Create model selector
-    _model_selector = ModelSelector(
-        _file_image_service,  # Flash service
-        _pro_image_service,  # Pro service
-        _nb2_image_service,  # NB2 service
-        selection_config,
-    )
 
-
-def get_image_service() -> FileImageService:
-    """Get the image service instance."""
-    if _file_image_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _file_image_service
-
-
-def get_file_service() -> FileService:
-    """Get the file service instance."""
-    if _file_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _file_service
-
-
-def get_gemini_client() -> GeminiClient:
-    """Get the Gemini client instance."""
-    if _gemini_client is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _gemini_client
-
-
-def get_file_image_service() -> FileImageService:
-    """Get the file image service instance."""
-    if _file_image_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _file_image_service
-
-
-def get_enhanced_image_service() -> EnhancedImageService:
-    """Get the enhanced image service instance (workflows.md implementation)."""
-    if _enhanced_image_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _enhanced_image_service
-
-
-def get_files_api_service() -> FilesAPIService:
-    """Get the Files API service instance."""
-    if _files_api_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _files_api_service
-
-
-def get_image_database_service() -> ImageDatabaseService:
-    """Get the image database service instance."""
-    if _image_database_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _image_database_service
-
-
-def get_maintenance_service() -> MaintenanceService:
-    """Get the maintenance service instance."""
-    if _maintenance_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _maintenance_service
-
-
-def get_image_storage_service() -> ImageStorageService:
-    """Get the image storage service instance."""
-    if _image_storage_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _image_storage_service
-
-
-def get_pro_image_service() -> ProImageService:
-    """Get the Pro image service instance."""
-    if _pro_image_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _pro_image_service
-
-
-def get_nb2_image_service() -> ProImageService:
-    """Get the Nano Banana 2 image service instance."""
-    if _nb2_image_service is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _nb2_image_service
-
-
-def get_model_selector() -> ModelSelector:
-    """Get the model selector instance."""
-    if _model_selector is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _model_selector
-
-
-def get_image_store() -> ImageStore:
-    """Get the image handle store."""
-    if _image_store_service is None:
-        raise RuntimeError("Image store not initialized. Call initialize_services() first.")
-    return _image_store_service
-
-
-def get_server_config() -> ServerConfig:
-    """Get the server config instance."""
-    if _server_config is None:
-        raise RuntimeError("Services not initialized. Call initialize_services() first.")
-    return _server_config
+__all__ = ["LIFESPAN_KEY", "AppServices", "build_services", "services_from"]

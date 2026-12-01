@@ -1,63 +1,44 @@
 """NB2 and Pro images saved without output_path must persist in IMAGE_OUTPUT_DIR.
 
 Until 0.4.7 these images went to ``IMAGE_OUTPUT_DIR/temp_images`` and were
-deleted an hour later. No test here calls Gemini: the client is a stub.
+deleted an hour later. No test here calls Gemini: the models are faked at
+``client.aio.models`` (tests/_fakes.py) under the real ``ImageEngine``.
 """
 
-from io import BytesIO
-import os
+import asyncio
+from dataclasses import asdict
+import json
 from pathlib import Path
 import time
 
-from PIL import Image as PILImage
 import pytest
 
 from nanobanana_mcp_server.config.settings import (
     GeminiConfig,
+    ModelTier,
     NanoBanana2Config,
     ProImageConfig,
     ServerConfig,
 )
+from nanobanana_mcp_server.engine import ImageEngine, InputImage
 from nanobanana_mcp_server.services.image_storage_service import (
     ImageStorageService,
     StoredImageInfo,
 )
-from nanobanana_mcp_server.services.pro_image_service import ProImageService
+from tests._fakes import FakeModels, fake_gemini_client, image_response, png_bytes
 
 pytestmark = pytest.mark.unit
 
 
 def _png_bytes(color: str = "red") -> bytes:
-    buf = BytesIO()
-    PILImage.new("RGB", (64, 48), color).save(buf, format="PNG")
-    return buf.getvalue()
+    return png_bytes((64, 48), (255, 0, 0) if color == "red" else (0, 0, 255))
 
 
-class _StubGeminiClient:
-    """Stands in for GeminiClient; returns canned image bytes, never calls the API."""
-
-    def __init__(self, images: list[bytes]):
-        self._images = images
-        self.calls = 0
-
-    def generate_content(self, contents, config=None, aspect_ratio=None):
-        self.calls += 1
-        return object()
-
-    def extract_images(self, response):
-        return list(self._images)
-
-    def create_image_parts(self, images_b64, mime_types):
-        return [
-            {"inline_data": {"data": b, "mime_type": m}}
-            for b, m in zip(images_b64, mime_types, strict=True)
-        ]
-
-
-def _service(config, output_dir: Path, storage_dir: Path, images: list[bytes] | None = None):
-    storage = ImageStorageService(GeminiConfig(), str(storage_dir))
-    client = _StubGeminiClient(images or [_png_bytes()])
-    return ProImageService(client, config, storage, output_dir=str(output_dir)), storage
+def _engine(config, output_dir: Path) -> tuple[ImageEngine, ModelTier, FakeModels]:
+    tier = ModelTier.NB2 if isinstance(config, NanoBanana2Config) else ModelTier.PRO
+    models = FakeModels(default=lambda: image_response(_png_bytes()))
+    engine = ImageEngine({tier: fake_gemini_client(config, models)}, output_dir=str(output_dir))
+    return engine, tier, models
 
 
 @pytest.mark.parametrize(
@@ -71,9 +52,10 @@ def _service(config, output_dir: Path, storage_dir: Path, images: list[bytes] | 
 def test_generate_without_output_path_writes_to_output_dir(tmp_path: Path, config) -> None:
     out_dir = tmp_path / "out"
     temp_dir = out_dir / "temp_images"
-    service, storage = _service(config, out_dir, temp_dir)
+    engine, tier, _ = _engine(config, out_dir)
 
-    _, metadata = service.generate_images(prompt="a banana", n=1)
+    result = asyncio.run(engine.generate(tier=tier, prompt="a banana", n=1))
+    metadata = result.metadata
 
     assert len(metadata) == 1
     full_path = Path(metadata[0]["full_path"])
@@ -82,9 +64,8 @@ def test_generate_without_output_path_writes_to_output_dir(tmp_path: Path, confi
     assert temp_dir not in full_path.parents
     assert "expires_at" not in metadata[0]
     assert metadata[0]["output_path_used"] is False
-    assert full_path.name.startswith(f"{service._tier_label}_")
-    # Nothing went into the expiring store.
-    assert storage.image_registry == {}
+    assert full_path.name.startswith(f"{tier.value}_")
+    # Nothing went into the old expiring store.
     assert not temp_dir.exists()
 
 
@@ -97,53 +78,54 @@ def test_generate_without_output_path_writes_to_output_dir(tmp_path: Path, confi
     ids=["pro", "nb2"],
 )
 def test_edit_without_output_path_writes_to_output_dir(tmp_path: Path, config) -> None:
-    import base64
-
     out_dir = tmp_path / "out"
     temp_dir = out_dir / "temp_images"
-    service, storage = _service(config, out_dir, temp_dir)
+    engine, tier, _ = _engine(config, out_dir)
 
-    _, metadata = service.edit_images(
-        instruction="make it blue",
-        base_image_b64=base64.b64encode(_png_bytes()).decode(),
-        mime_type="image/png",
+    result = asyncio.run(
+        engine.edit(
+            tier=tier,
+            instruction="make it blue",
+            source=InputImage(data=_png_bytes(), mime_type="image/png"),
+        )
     )
+    metadata = result.metadata
 
     full_path = Path(metadata[0]["full_path"])
     assert full_path.is_file()
     assert full_path.parent == out_dir.resolve()
     assert "expires_at" not in metadata[0]
-    assert storage.image_registry == {}
+    assert not temp_dir.exists()
 
 
 def test_explicit_output_path_still_wins(tmp_path: Path) -> None:
     out_dir = tmp_path / "out"
     target = tmp_path / "elsewhere" / "pic.png"
-    service, _ = _service(ProImageConfig(), out_dir, out_dir / "temp_images")
+    engine, tier, _ = _engine(ProImageConfig(), out_dir)
 
-    _, metadata = service.generate_images(prompt="a banana", output_path=str(target))
+    result = asyncio.run(engine.generate(tier=tier, prompt="a banana", output_path=str(target)))
+    metadata = result.metadata
 
     assert Path(metadata[0]["full_path"]) == target.resolve()
     assert target.is_file()
     assert metadata[0]["output_path_used"] is True
 
 
-def test_initialize_services_routes_pro_and_nb2_to_output_dir(
+def test_build_services_routes_every_tier_to_output_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    import nanobanana_mcp_server.services as services
+    from nanobanana_mcp_server.services import build_services
 
     monkeypatch.setattr("nanobanana_mcp_server.config.settings.load_dotenv", lambda *a, **k: False)
-    # Restore the module-level singletons afterwards.
-    for name in list(vars(services)):
-        if name.startswith("_") and name.endswith(("_service", "_client", "_selector", "_config")):
-            monkeypatch.setattr(services, name, getattr(services, name))
 
     server_config = ServerConfig(gemini_api_key="test-key", image_output_dir=str(tmp_path))
-    services.initialize_services(server_config, GeminiConfig())
+    services = build_services(server_config, GeminiConfig())
 
-    assert services.get_pro_image_service().output_dir == str(tmp_path)
-    assert services.get_nb2_image_service().output_dir == str(tmp_path)
+    assert services.engine.output_dir == str(tmp_path)
+    assert set(services.engine.clients) == {ModelTier.FLASH, ModelTier.PRO, ModelTier.NB2}
+    # Nothing is opened until the lifespan runs.
+    assert services.store is None
+    assert not (tmp_path / ".nanobanana").exists()
 
 
 def _registry_entry(storage: ImageStorageService, image_id: str, expired_at: float) -> Path:
@@ -169,7 +151,10 @@ def _registry_entry(storage: ImageStorageService, image_id: str, expired_at: flo
         thumbnail_height=48,
         metadata={},
     )
-    storage._save_registry()
+    # Write the registry file the way 0.4.7 did; nothing writes it since 0.4.8.
+    storage.metadata_file.write_text(
+        json.dumps({k: asdict(v) for k, v in storage.image_registry.items()})
+    )
     return full
 
 
@@ -191,56 +176,3 @@ def test_storage_service_does_not_create_dirs_until_used(tmp_path: Path) -> None
     base = tmp_path / "temp_images"
     ImageStorageService(GeminiConfig(), str(base))
     assert not base.exists()
-
-
-def test_storage_service_store_still_works(tmp_path: Path) -> None:
-    base = tmp_path / "temp_images"
-    storage = ImageStorageService(GeminiConfig(), str(base))
-    info = storage.store_image(_png_bytes(), "image/png")
-    assert os.path.isfile(info.full_path)
-    assert storage.get_thumbnail_base64(info.id)
-
-
-@pytest.mark.parametrize(
-    "config",
-    [
-        ProImageConfig(model_name="gemini-3-pro-image"),
-        NanoBanana2Config(model_name="gemini-3.1-flash-image"),
-    ],
-    ids=["pro", "nb2"],
-)
-def test_use_storage_false_returns_in_memory_without_writing(tmp_path: Path, config) -> None:
-    import base64
-
-    out_dir = tmp_path / "out"
-    temp_dir = out_dir / "temp_images"
-    service, storage = _service(config, out_dir, temp_dir)
-
-    images, metadata = service.generate_images(prompt="a banana", n=1, use_storage=False)
-    assert len(images) == 1
-    assert "full_path" not in metadata[0]
-
-    images, metadata = service.edit_images(
-        instruction="make it blue",
-        base_image_b64=base64.b64encode(_png_bytes()).decode(),
-        mime_type="image/png",
-        use_storage=False,
-    )
-    assert len(images) == 1
-    assert "full_path" not in metadata[0]
-
-    assert not out_dir.exists()
-    assert storage.image_registry == {}
-
-
-def test_use_storage_false_still_honours_explicit_output_path(tmp_path: Path) -> None:
-    out_dir = tmp_path / "out"
-    target = tmp_path / "elsewhere" / "pic.png"
-    service, _ = _service(ProImageConfig(), out_dir, out_dir / "temp_images")
-
-    _, metadata = service.generate_images(
-        prompt="a banana", output_path=str(target), use_storage=False
-    )
-
-    assert target.is_file()
-    assert metadata[0]["output_path_used"] is True

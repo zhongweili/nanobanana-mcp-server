@@ -1,5 +1,5 @@
 import logging
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
@@ -7,6 +7,9 @@ from pydantic import Field
 
 from ..core.deprecations import deprecation_notice
 from ..core.exceptions import FileOperationError, ValidationError
+
+if TYPE_CHECKING:
+    from ..services.file_service import FileService
 
 
 def register_upload_file_tool(server: FastMCP):
@@ -46,7 +49,7 @@ def register_upload_file_tool(server: FastMCP):
             deprecations = [deprecation_notice("upload_file")]
 
             # Get service (would be injected in real implementation)
-            file_service = _get_file_service()
+            file_service = _get_file_service(ctx)
 
             # Upload file
             metadata = file_service.upload_file(path, display_name)
@@ -90,8 +93,11 @@ def register_upload_file_tool(server: FastMCP):
             raise
 
 
-def _get_file_service():
-    """Get the file service instance."""
-    from ..services import get_file_service
+def _get_file_service(ctx: Context | None = None) -> "FileService":
+    """The Files API service of the running server (lifespan-injected)."""
+    from ..services import services_from
 
-    return get_file_service()
+    service = services_from(ctx).file_service
+    if service is None:
+        raise RuntimeError("File service is not configured")
+    return service

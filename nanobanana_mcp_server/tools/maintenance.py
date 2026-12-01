@@ -9,7 +9,7 @@ Provides tools for:
 """
 
 import logging
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
@@ -18,6 +18,9 @@ from pydantic import Field
 
 from ..core.deprecations import deprecation_notice
 from ..core.exceptions import ValidationError
+
+if TYPE_CHECKING:
+    from ..services.maintenance_service import MaintenanceService
 
 
 def register_maintenance_tool(server: FastMCP):
@@ -78,7 +81,7 @@ def register_maintenance_tool(server: FastMCP):
             deprecations = [deprecation_notice("maintenance")]
 
             # Get services (would be injected in real implementation)
-            maintenance_service = _get_maintenance_service()
+            maintenance_service = _get_maintenance_service(ctx)
 
             # Validate operation
             valid_operations = [
@@ -266,8 +269,11 @@ def _format_full_cleanup_summary(result: dict, dry_run: bool) -> str:
     return "\\n".join(summary_lines)
 
 
-def _get_maintenance_service():
-    """Get the maintenance service instance."""
-    from ..services import get_maintenance_service
+def _get_maintenance_service(ctx: Context | None = None) -> "MaintenanceService":
+    """The maintenance service of the running server (lifespan-injected)."""
+    from ..services import services_from
 
-    return get_maintenance_service()
+    service = services_from(ctx).maintenance
+    if service is None:
+        raise RuntimeError("Maintenance service is not configured")
+    return service

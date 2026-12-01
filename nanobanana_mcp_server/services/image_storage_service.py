@@ -7,17 +7,11 @@ hour after they were generated, including images the user had no other copy of.
 ``expires_at`` is still recorded for compatibility but nothing acts on it.
 """
 
-import os
-import uuid
-import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Any
-from dataclasses import dataclass, asdict
+from typing import Dict, List, Optional, Any
+from dataclasses import dataclass
 import json
-import base64
 import logging
-from PIL import Image as PILImage
-import io
 
 from ..config.settings import GeminiConfig
 
@@ -43,7 +37,10 @@ class StoredImageInfo:
 
 
 class ImageStorageService:
-    """Service for storing, serving, and managing generated images."""
+    """Read-only view of the 0.4.7 ``temp_images`` registry (``file://images/{id}``).
+
+    Nothing writes here since 0.4.8; handles live in ``store.ImageStore``. Removed in T7.
+    """
 
     def __init__(self, config: GeminiConfig, base_dir: Optional[str] = None):
         self.config = config
@@ -61,11 +58,6 @@ class ImageStorageService:
         # Load existing metadata. Directories are created on first store, so an
         # unused store leaves nothing behind in the output directory.
         self.image_registry: Dict[str, StoredImageInfo] = self._load_registry()
-
-    def _setup_directories(self) -> None:
-        """Create necessary directories."""
-        self.base_dir.mkdir(parents=True, exist_ok=True)
-        self.thumbnails_dir.mkdir(parents=True, exist_ok=True)
 
     def _load_registry(self) -> Dict[str, StoredImageInfo]:
         """Load image registry from disk."""
@@ -87,156 +79,8 @@ class ImageStorageService:
             self.logger.error(f"Failed to load image registry: {e}")
             return {}
 
-    def _save_registry(self) -> None:
-        """Save image registry to disk."""
-        try:
-            data = {}
-            for image_id, info in self.image_registry.items():
-                data[image_id] = asdict(info)
-
-            with open(self.metadata_file, "w") as f:
-                json.dump(data, f, indent=2)
-
-        except Exception as e:
-            self.logger.error(f"Failed to save image registry: {e}")
-
-    def _cleanup_expired(self) -> None:
-        """Expiry deletion is disabled; stored images are kept until deleted explicitly."""
-        return
-
-    def _generate_thumbnail(self, image_bytes: bytes, mime_type: str) -> Tuple[bytes, int, int]:
-        """Generate thumbnail from image bytes."""
-        try:
-            # Open image
-            image = PILImage.open(io.BytesIO(image_bytes))
-
-            # Convert to RGB if needed (for JPEG compatibility)
-            if image.mode in ("RGBA", "LA", "P"):
-                image = image.convert("RGB")
-
-            # Calculate thumbnail size preserving aspect ratio
-            image.thumbnail(self.thumbnail_max_size, PILImage.Resampling.LANCZOS)
-
-            # Save thumbnail
-            output = io.BytesIO()
-            format_name = "JPEG"  # Always use JPEG for thumbnails (smaller)
-            image.save(output, format=format_name, quality=self.thumbnail_quality, optimize=True)
-            thumbnail_bytes = output.getvalue()
-
-            # If still too large, reduce quality
-            quality = self.thumbnail_quality
-            while len(thumbnail_bytes) > self.max_thumbnail_bytes and quality > 20:
-                quality -= 10
-                output = io.BytesIO()
-                image.save(output, format=format_name, quality=quality, optimize=True)
-                thumbnail_bytes = output.getvalue()
-
-            return thumbnail_bytes, image.width, image.height
-
-        except Exception as e:
-            self.logger.error(f"Failed to generate thumbnail: {e}")
-            raise
-
-    def store_image(
-        self,
-        image_bytes: bytes,
-        mime_type: str,
-        metadata: Optional[Dict[str, Any]] = None,
-        ttl_seconds: Optional[int] = None,
-    ) -> StoredImageInfo:
-        """
-        Store image and generate thumbnail.
-
-        Args:
-            image_bytes: Raw image data
-            mime_type: MIME type (e.g., 'image/png')
-            metadata: Additional metadata to store
-            ttl_seconds: Recorded as ``expires_at`` for compatibility; nothing deletes
-                the image when it passes
-
-        Returns:
-            StoredImageInfo with paths and metadata
-        """
-        self._setup_directories()
-
-        # Generate unique ID
-        image_id = str(uuid.uuid4())
-
-        # Determine file extension
-        ext_map = {
-            "image/png": ".png",
-            "image/jpeg": ".jpg",
-            "image/jpg": ".jpg",
-            "image/webp": ".webp",
-            "image/gif": ".gif",
-        }
-        ext = ext_map.get(mime_type, ".png")
-
-        # Create file paths
-        filename = f"{image_id}{ext}"
-        full_path = str(self.base_dir / filename)
-        thumbnail_filename = f"{image_id}_thumb.jpg"
-        thumbnail_path = str(self.thumbnails_dir / thumbnail_filename)
-
-        try:
-            # Get image dimensions
-            image = PILImage.open(io.BytesIO(image_bytes))
-            width, height = image.size
-
-            # Store full image
-            with open(full_path, "wb") as f:
-                f.write(image_bytes)
-
-            # Generate and store thumbnail
-            thumbnail_bytes, thumb_w, thumb_h = self._generate_thumbnail(image_bytes, mime_type)
-            with open(thumbnail_path, "wb") as f:
-                f.write(thumbnail_bytes)
-
-            # Calculate expiration
-            ttl = ttl_seconds or self.default_ttl_seconds
-            created_at = time.time()
-            expires_at = created_at + ttl
-
-            # Create info object
-            info = StoredImageInfo(
-                id=image_id,
-                filename=filename,
-                full_path=full_path,
-                thumbnail_path=thumbnail_path,
-                size_bytes=len(image_bytes),
-                thumbnail_size_bytes=len(thumbnail_bytes),
-                mime_type=mime_type,
-                created_at=created_at,
-                expires_at=expires_at,
-                width=width,
-                height=height,
-                thumbnail_width=thumb_w,
-                thumbnail_height=thumb_h,
-                metadata=metadata or {},
-            )
-
-            # Store in registry
-            self.image_registry[image_id] = info
-            self._save_registry()
-
-            self.logger.info(
-                f"Stored image {image_id}: {len(image_bytes)} bytes at {full_path}"
-            )
-            return info
-
-        except Exception as e:
-            # Cleanup on failure
-            for path in [full_path, thumbnail_path]:
-                if os.path.exists(path):
-                    try:
-                        os.remove(path)
-                    except:
-                        pass
-            raise e
-
     def get_image_info(self, image_id: str) -> Optional[StoredImageInfo]:
         """Get information about a stored image."""
-        self._cleanup_expired()
         return self.image_registry.get(image_id)
 
     def get_image_bytes(self, image_id: str, thumbnail: bool = False) -> Optional[bytes]:
@@ -254,55 +98,12 @@ class ImageStorageService:
             self.logger.error(f"Failed to read image {image_id}: {e}")
             return None
 
-    def get_thumbnail_base64(self, image_id: str) -> Optional[str]:
-        """Get thumbnail as base64 string for inline embedding."""
-        thumbnail_bytes = self.get_image_bytes(image_id, thumbnail=True)
-        if thumbnail_bytes:
-            return base64.b64encode(thumbnail_bytes).decode()
-        return None
-
-    def list_images(self, include_expired: bool = False) -> List[StoredImageInfo]:
+    def list_images(self) -> List[StoredImageInfo]:
         """List all stored images."""
-        if not include_expired:
-            self._cleanup_expired()
-
         return list(self.image_registry.values())
-
-    def delete_image(self, image_id: str) -> bool:
-        """Delete an image and its thumbnail."""
-        info = self.image_registry.get(image_id)
-        if not info:
-            return False
-
-        try:
-            # Remove files
-            if os.path.exists(info.full_path):
-                os.remove(info.full_path)
-            if os.path.exists(info.thumbnail_path):
-                os.remove(info.thumbnail_path)
-
-            # Remove from registry
-            del self.image_registry[image_id]
-            self._save_registry()
-
-            self.logger.info(f"Deleted image {image_id}")
-            return True
-
-        except Exception as e:
-            self.logger.error(f"Failed to delete image {image_id}: {e}")
-            return False
-
-    def cleanup_all(self) -> int:
-        """Clean up all images (useful for shutdown)."""
-        count = 0
-        for image_id in list(self.image_registry.keys()):
-            if self.delete_image(image_id):
-                count += 1
-        return count
 
     def get_storage_stats(self) -> Dict[str, Any]:
         """Get storage statistics."""
-        self._cleanup_expired()
 
         total_size = sum(info.size_bytes for info in self.image_registry.values())
         total_thumbnail_size = sum(

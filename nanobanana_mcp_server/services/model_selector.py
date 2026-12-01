@@ -1,6 +1,9 @@
-"""Intelligent model selection service for routing requests to optimal models."""
+"""Model tier selection for image requests."""
+
+from __future__ import annotations
 
 import logging
+from typing import TYPE_CHECKING, Any
 
 from ..config.settings import (
     FlashImageConfig,
@@ -9,85 +12,55 @@ from ..config.settings import (
     NanoBanana2Config,
     ProImageConfig,
 )
-from .image_service import ImageService
-from .pro_image_service import ProImageService
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
 
 
 class ModelSelector:
     """
-    Intelligent model selection and routing service.
+    Model tier selection.
 
-    Routes image generation/editing requests to the appropriate model
-    (Flash or Pro) based on prompt analysis, explicit user preference,
-    or automatic selection logic.
+    Picks Flash, NB2 or Pro for a request from the explicit tier or, for
+    ``auto``, from prompt analysis. The generation itself runs in ``ImageEngine``.
     """
 
     def __init__(
         self,
-        flash_service: ImageService,
-        pro_service: ProImageService,
-        nb2_service: ProImageService,
         selection_config: ModelSelectionConfig,
+        model_configs: Mapping[ModelTier, Any] | None = None,
     ):
         """
-        Initialize model selector.
-
         Args:
-            flash_service: Gemini 2.5 Flash Image service (speed-optimized)
-            pro_service: Gemini 3 Pro Image service (quality-optimized)
-            nb2_service: Gemini 3.1 Flash Image service (Flash speed + Pro quality)
             selection_config: Selection strategy configuration
+            model_configs: Per-tier model configuration (``model_name`` is reported)
         """
-        self.flash_service = flash_service
-        self.pro_service = pro_service
-        self.nb2_service = nb2_service
         self.config = selection_config
+        self.model_configs = dict(model_configs or {})
         self.logger = logging.getLogger(__name__)
 
-    def select_model(
-        self, prompt: str, requested_tier: ModelTier | None = None, **kwargs
-    ) -> tuple[ImageService | ProImageService, ModelTier]:
+    def select_tier(self, prompt: str, requested_tier: ModelTier | None = None, **kwargs) -> ModelTier:
         """
-        Select appropriate model based on requirements.
+        Select the model tier for a request.
 
         Args:
             prompt: User's image generation/edit prompt
             requested_tier: Explicit model tier request (or None for auto)
             **kwargs: Additional context (n, resolution, input_images, etc.)
-
-        Returns:
-            Tuple of (selected_service, selected_tier)
         """
-        # Explicit selection takes precedence
-        if requested_tier == ModelTier.FLASH:
-            self.logger.info("Explicit Flash model selection")
-            return self.flash_service, ModelTier.FLASH
+        if requested_tier in (ModelTier.FLASH, ModelTier.PRO, ModelTier.NB2):
+            self.logger.info(f"Explicit {requested_tier.value.upper()} model selection")
+            return requested_tier
 
-        if requested_tier == ModelTier.PRO:
-            self.logger.info("Explicit Pro model selection")
-            return self.pro_service, ModelTier.PRO
-
-        if requested_tier == ModelTier.NB2:
-            self.logger.info("Explicit Nano Banana 2 model selection")
-            return self.nb2_service, ModelTier.NB2
-
-        # Auto selection logic
         if requested_tier == ModelTier.AUTO or requested_tier is None:
             tier = self._auto_select(prompt, **kwargs)
-            if tier == ModelTier.PRO:
-                service = self.pro_service
-            elif tier == ModelTier.FLASH:
-                service = self.flash_service
-            else:  # NB2
-                service = self.nb2_service
             self.logger.info(
                 f"Auto-selected {tier.value.upper()} model for prompt: '{prompt[:50]}...'"
             )
-            return service, tier
+            return tier
 
-        # Fallback to NB2 for unknown values
         self.logger.warning(f"Unknown model tier '{requested_tier}', falling back to NB2")
-        return self.nb2_service, ModelTier.NB2
+        return ModelTier.NB2
 
     def _auto_select(self, prompt: str, **kwargs) -> ModelTier:
         """
@@ -173,11 +146,9 @@ class ModelSelector:
             )
             return ModelTier.NB2
 
-    @staticmethod
-    def _configured_model_id(service: object, attr: str, default: str) -> str:
-        """Read configured model_name from a service without failing on mocks."""
-        cfg = getattr(service, attr, None)
-        model_name = getattr(cfg, "model_name", None)
+    def _configured_model_id(self, tier: ModelTier, default: str) -> str:
+        """Configured model_name for a tier, or the built-in default."""
+        model_name = getattr(self.model_configs.get(tier), "model_name", None)
         return model_name if isinstance(model_name, str) and model_name.strip() else default
 
     def get_model_info(self, tier: ModelTier) -> dict:
@@ -194,9 +165,7 @@ class ModelSelector:
             return {
                 "tier": "pro",
                 "name": "Gemini 3 Pro Image",
-                "model_id": self._configured_model_id(
-                    self.pro_service, "config", ProImageConfig.model_name
-                ),
+                "model_id": self._configured_model_id(ModelTier.PRO, ProImageConfig.model_name),
                 "max_resolution": "4K (3840px)",
                 "features": [
                     "4K resolution",
@@ -211,9 +180,7 @@ class ModelSelector:
             return {
                 "tier": "nb2",
                 "name": "Gemini 3.1 Flash Image",
-                "model_id": self._configured_model_id(
-                    self.nb2_service, "config", NanoBanana2Config.model_name
-                ),
+                "model_id": self._configured_model_id(ModelTier.NB2, NanoBanana2Config.model_name),
                 "max_resolution": "4K (3840px)",
                 "features": [
                     "Flash-speed generation",
@@ -229,9 +196,7 @@ class ModelSelector:
             return {
                 "tier": "flash",
                 "name": "Gemini 2.5 Flash Image",
-                "model_id": self._configured_model_id(
-                    self.flash_service, "gemini_config", FlashImageConfig.model_name
-                ),
+                "model_id": self._configured_model_id(ModelTier.FLASH, FlashImageConfig.model_name),
                 "max_resolution": "1024px",
                 "features": ["Very fast generation", "Low latency", "High-volume support"],
                 "best_for": "Rapid prototyping, quick iterations",

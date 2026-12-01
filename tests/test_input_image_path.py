@@ -56,38 +56,40 @@ def test_missing_file_and_directory_are_rejected(tmp_path):
 
 
 @pytest.mark.unit
-def test_generate_image_rejects_non_image_before_reading(monkeypatch, tmp_path):
+def test_generate_image_rejects_non_image_before_reading(tmp_path):
+    import asyncio
+
     from fastmcp import FastMCP
 
     from nanobanana_mcp_server.config.settings import ModelTier
     from nanobanana_mcp_server.tools.generate_image import register_generate_image_tool
+    from tests._fakes import ctx_for, fake_services, models_of
 
     secret = tmp_path / "id_rsa.txt"
     secret.write_text("secret")
 
-    class _Selector:
-        def __init__(self):
-            self.called = False
+    services = fake_services(tmp_path)
+    select_tier = services.selector.select_tier
+    called = []
 
-        def select_model(self, *args, **kwargs):
-            self.called = True
-            return object(), ModelTier.NB2
+    def spy(*args, **kwargs):
+        called.append(True)
+        return select_tier(*args, **kwargs)
 
-        def get_model_info(self, tier):
-            return {
-                "tier": tier.value,
-                "name": "Gemini 3.1 Flash Image",
-                "model_id": "gemini-3.1-flash-image-preview",
-                "emoji": "🍌",
-            }
-
-    selector = _Selector()
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_model_selector", lambda: selector)
+    services.selector.select_tier = spy
     server = FastMCP("test")
     register_generate_image_tool(server)
     generate_image = registered_tools(server)[0].fn
 
     with pytest.raises(ValidationError, match="must be an image file"):
-        generate_image(prompt="edit this", mode="edit", input_image_path_1=str(secret))
+        asyncio.run(
+            generate_image(
+                prompt="edit this",
+                mode="edit",
+                input_image_path_1=str(secret),
+                _ctx=ctx_for(services),
+            )
+        )
 
-    assert selector.called is True
+    assert called == [True]
+    assert all(models_of(services, tier).calls == [] for tier in ModelTier if tier != ModelTier.AUTO)

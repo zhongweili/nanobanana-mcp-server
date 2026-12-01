@@ -11,12 +11,9 @@ from nanobanana_mcp_server.config.settings import (
     ModelTier,
     NanoBanana2Config,
     ProImageConfig,
-    ServerConfig,
     describe_default_model,
 )
-from nanobanana_mcp_server.services.gemini_client import GeminiClient
 from nanobanana_mcp_server.services.model_selector import ModelSelector
-from nanobanana_mcp_server.services.pro_image_service import ProImageService
 
 
 def _disable_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -80,35 +77,36 @@ def test_describe_default_model_reflects_env_overrides(monkeypatch: pytest.Monke
 
 
 @pytest.mark.unit
-def test_pro_image_service_tier_label_uses_config_type() -> None:
-    server_config = ServerConfig(gemini_api_key="test-key")
+def test_engine_file_prefix_uses_tier_not_model_id(tmp_path) -> None:
+    """Files are named after the tier (nb2_/pro_), whatever model ID is configured."""
+    import asyncio
+    from pathlib import Path
 
-    nb2_cfg = NanoBanana2Config(model_name="gemini-3.1-flash-image")
-    nb2_service = ProImageService(GeminiClient(server_config, nb2_cfg), nb2_cfg)
-    assert nb2_service._tier_label == "nb2"
+    from nanobanana_mcp_server.engine import ImageEngine
+    from tests._fakes import fake_gemini_client
 
-    pro_cfg = ProImageConfig(model_name="gemini-3-pro-image")
-    pro_service = ProImageService(GeminiClient(server_config, pro_cfg), pro_cfg)
-    assert pro_service._tier_label == "pro"
+    engine = ImageEngine(
+        {
+            ModelTier.NB2: fake_gemini_client(NanoBanana2Config(model_name="gemini-3.1-flash-image")),
+            ModelTier.PRO: fake_gemini_client(ProImageConfig(model_name="gemini-3-pro-image")),
+        },
+        output_dir=str(tmp_path),
+    )
+    for tier in (ModelTier.NB2, ModelTier.PRO):
+        result = asyncio.run(engine.generate(tier=tier, prompt="x"))
+        assert Path(result.metadata[0]["full_path"]).name.startswith(f"{tier.value}_")
+        assert result.metadata[0]["model_tier"] == tier.value
 
 
 @pytest.mark.unit
 def test_model_selector_get_model_info_reads_service_configs() -> None:
-    server_config = ServerConfig(gemini_api_key="test-key")
-    flash_cfg = GeminiConfig(model_name="gemini-2.5-flash-custom")
-    pro_cfg = ProImageConfig(model_name="gemini-3-pro-image")
-    nb2_cfg = NanoBanana2Config(model_name="gemini-3.1-flash-image")
-
-    flash_service = MagicMock()
-    flash_service.gemini_config = flash_cfg
-    pro_service = ProImageService(GeminiClient(server_config, pro_cfg), pro_cfg)
-    nb2_service = ProImageService(GeminiClient(server_config, nb2_cfg), nb2_cfg)
-
     selector = ModelSelector(
-        flash_service=flash_service,
-        pro_service=pro_service,
-        nb2_service=nb2_service,
-        selection_config=ModelSelectionConfig(),
+        ModelSelectionConfig(),
+        {
+            ModelTier.FLASH: GeminiConfig(model_name="gemini-2.5-flash-custom"),
+            ModelTier.PRO: ProImageConfig(model_name="gemini-3-pro-image"),
+            ModelTier.NB2: NanoBanana2Config(model_name="gemini-3.1-flash-image"),
+        },
     )
 
     assert selector.get_model_info(ModelTier.FLASH)["model_id"] == "gemini-2.5-flash-custom"
@@ -119,10 +117,8 @@ def test_model_selector_get_model_info_reads_service_configs() -> None:
 @pytest.mark.unit
 def test_model_selector_get_model_info_falls_back_on_mocks() -> None:
     selector = ModelSelector(
-        flash_service=MagicMock(),
-        pro_service=MagicMock(),
-        nb2_service=MagicMock(),
-        selection_config=ModelSelectionConfig(),
+        ModelSelectionConfig(),
+        {ModelTier.FLASH: MagicMock(), ModelTier.PRO: MagicMock(), ModelTier.NB2: MagicMock()},
     )
 
     assert selector.get_model_info(ModelTier.FLASH)["model_id"] == FlashImageConfig.model_name

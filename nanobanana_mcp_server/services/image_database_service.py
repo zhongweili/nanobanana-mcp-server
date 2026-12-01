@@ -84,108 +84,6 @@ class ImageDatabaseService:
             conn.commit()
             self.logger.info(f"Database initialized at {self.db_path}")
 
-    def upsert_image(
-        self,
-        path: str,
-        thumb_path: str,
-        mime_type: str,
-        width: int,
-        height: int,
-        size_bytes: int,
-        file_id: Optional[str] = None,
-        file_uri: Optional[str] = None,
-        expires_at: Optional[datetime] = None,
-        parent_file_id: Optional[str] = None,
-        metadata: Optional[Dict[str, Any]] = None,
-    ) -> int:
-        """
-        Insert or update image record.
-
-        Args:
-            path: Local file path to full-resolution image
-            thumb_path: Local file path to thumbnail
-            mime_type: MIME type of the image
-            width: Image width in pixels
-            height: Image height in pixels
-            size_bytes: File size in bytes
-            file_id: Gemini Files API file ID (e.g., 'files/abc123')
-            file_uri: Gemini Files API file URI
-            expires_at: When the Files API entry expires (~48h from upload)
-            parent_file_id: For edits, the file_id of the original image
-            metadata: Additional metadata as JSON
-
-        Returns:
-            Database ID of the inserted/updated record
-        """
-        metadata_json = json.dumps(metadata or {})
-        now = datetime.now()
-
-        # Default expires_at to 48 hours from now if file_id is provided
-        if file_id and expires_at is None:
-            expires_at = now + timedelta(hours=48)
-
-        with sqlite3.connect(self.db_path) as conn:
-            # Check if record already exists by path
-            existing = conn.execute("SELECT id FROM images WHERE path = ?", (path,)).fetchone()
-
-            if existing:
-                # Update existing record
-                conn.execute(
-                    """
-                    UPDATE images 
-                    SET thumb_path = ?, mime_type = ?, width = ?, height = ?, 
-                        size_bytes = ?, file_id = ?, file_uri = ?, expires_at = ?,
-                        parent_file_id = ?, metadata = ?, updated_at = ?
-                    WHERE id = ?
-                """,
-                    (
-                        thumb_path,
-                        mime_type,
-                        width,
-                        height,
-                        size_bytes,
-                        file_id,
-                        file_uri,
-                        expires_at,
-                        parent_file_id,
-                        metadata_json,
-                        now,
-                        existing[0],
-                    ),
-                )
-                record_id = existing[0]
-                self.logger.debug(f"Updated image record {record_id} for {path}")
-            else:
-                # Insert new record
-                cursor = conn.execute(
-                    """
-                    INSERT INTO images 
-                    (path, thumb_path, mime_type, width, height, size_bytes,
-                     file_id, file_uri, expires_at, parent_file_id, metadata, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                """,
-                    (
-                        path,
-                        thumb_path,
-                        mime_type,
-                        width,
-                        height,
-                        size_bytes,
-                        file_id,
-                        file_uri,
-                        expires_at,
-                        parent_file_id,
-                        metadata_json,
-                        now,
-                        now,
-                    ),
-                )
-                record_id = cursor.lastrowid
-                self.logger.info(f"Inserted new image record {record_id} for {path}")
-
-            conn.commit()
-            return record_id
-
     def get_by_file_id(self, file_id: str) -> Optional[ImageRecord]:
         """Get image record by Files API file_id."""
         with sqlite3.connect(self.db_path) as conn:
@@ -201,16 +99,6 @@ class ImageDatabaseService:
         with sqlite3.connect(self.db_path) as conn:
             conn.row_factory = sqlite3.Row
             row = conn.execute("SELECT * FROM images WHERE path = ?", (path,)).fetchone()
-
-            if row:
-                return self._row_to_record(row)
-            return None
-
-    def get_by_id(self, record_id: int) -> Optional[ImageRecord]:
-        """Get image record by database ID."""
-        with sqlite3.connect(self.db_path) as conn:
-            conn.row_factory = sqlite3.Row
-            row = conn.execute("SELECT * FROM images WHERE id = ?", (record_id,)).fetchone()
 
             if row:
                 return self._row_to_record(row)

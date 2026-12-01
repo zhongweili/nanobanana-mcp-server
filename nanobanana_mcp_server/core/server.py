@@ -1,5 +1,6 @@
+import contextlib
 import logging
-from typing import TYPE_CHECKING, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from fastmcp import FastMCP
 from mcp.server.caching import CacheHint, validate_cache_hints
@@ -8,7 +9,9 @@ from .. import __version__
 from ..config.settings import ServerConfig
 
 if TYPE_CHECKING:
-    from collections.abc import Callable
+    from collections.abc import AsyncIterator, Callable
+
+    from ..services import AppServices
 
 # SEP-2549 cache hints, for list/discovery results only. Those depend only on
 # deployment config, so every caller may share them for five minutes.
@@ -29,9 +32,12 @@ LIST_CACHE_METHODS: Final = (
 class NanoBananaMCP:
     """Main FastMCP server class."""
 
-    def __init__(self, config: ServerConfig):
+    def __init__(self, config: ServerConfig, services: "AppServices | None" = None):
         self.config = config
         self.logger = logging.getLogger(__name__)
+        # Built once by the app factory; the lifespan opens and closes what needs it.
+        # May be assigned later (tests), as long as it is before a session starts.
+        self.services = services
 
         # Initialize FastMCP server
         self.server = FastMCP(
@@ -39,6 +45,7 @@ class NanoBananaMCP:
             version=__version__,
             instructions=self._get_server_instructions(),
             mask_error_details=config.mask_error_details,
+            lifespan=self._lifespan,
         )
         # FastMCP 4.2's public `cache_ttl`/`cache_scope` applies one hint to every
         # cacheable method, `resources/read` included, and offers only per-read
@@ -55,6 +62,22 @@ class NanoBananaMCP:
         self._register_tools()
         self._register_resources()
         self._register_prompts()
+
+    @contextlib.asynccontextmanager
+    async def _lifespan(self, _server: FastMCP) -> "AsyncIterator[dict[str, Any]]":
+        """Inject the services into every request (``ctx.lifespan_context``).
+
+        FastMCP runs this once while any session is open (it is ref-counted) and
+        again for the next session after all have closed.
+        """
+        from ..services import LIFESPAN_KEY
+
+        services = self.services
+        if services is None:
+            yield {}
+            return
+        async with services.running():
+            yield {LIFESPAN_KEY: services}
 
     def _get_server_instructions(self) -> str:
         """Get server description and instructions."""

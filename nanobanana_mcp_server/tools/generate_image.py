@@ -1,8 +1,6 @@
-import base64
 import logging
-import mimetypes
 import os
-from typing import Annotated, Any, Literal
+from typing import Annotated, Literal
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
@@ -13,6 +11,8 @@ from ..config.constants import MAX_INPUT_IMAGES
 from ..config.settings import ModelTier, ThinkingLevel
 from ..core.deprecations import generate_image_deprecations, with_deprecations
 from ..core.exceptions import ValidationError
+from ..engine import EngineResult, InputImage
+from ..services import services_from
 from ..utils.validation_utils import validate_input_image_path, validate_output_path
 
 
@@ -26,7 +26,7 @@ def register_generate_image_tool(server: FastMCP):
             "openWorldHint": True,
         }
     )
-    def generate_image(
+    async def generate_image(
         prompt: Annotated[
             str,
             Field(
@@ -210,13 +210,11 @@ def register_generate_image_tool(server: FastMCP):
                 logger.warning(f"Invalid thinking_level '{thinking_level}', defaulting to HIGH")
                 thinking_level = "high"
 
-            # Get model selector to determine which model to use
-            from ..services import get_model_selector
-
-            model_selector = get_model_selector()
+            services = services_from(_ctx)
+            model_selector = services.selector
 
             # Select model based on prompt and parameters
-            selected_service, selected_tier = model_selector.select_model(
+            selected_tier = model_selector.select_tier(
                 prompt=prompt,
                 requested_tier=tier,
                 n=n,
@@ -254,184 +252,80 @@ def register_generate_image_tool(server: FastMCP):
                         "Edit mode with file_id supports only additional input images, not multiple primary inputs"
                     )
 
-            # Get enhanced image service (workflows.md + Files API + DB)
-            enhanced_image_service = _get_enhanced_image_service()
+            engine = services.engine
+            handle_params = {
+                "mode": detected_mode,
+                "model_tier": selected_tier.value,
+                "model_id": model_info.get("model_id"),
+                "requested_tier": model_tier,
+                "n": n,
+                "resolution": resolution,
+                "aspect_ratio": aspect_ratio,
+                "thinking_level": thinking_level,
+                "grounding": enable_grounding,
+                "negative_prompt": negative_prompt,
+            }
 
-            # Execute based on detected mode
+            result: EngineResult
             if detected_mode == "edit":
-                if selected_tier == ModelTier.FLASH:
-                    # Flash edit path uses EnhancedImageService (workflows.md + Files API)
-                    if file_id:
-                        logger.info(
-                            f"Edit mode (FLASH): using file_id {file_id}, output_path={output_path}"
-                        )
-                        thumbnail_images, metadata = enhanced_image_service.edit_image_by_file_id(
-                            file_id=file_id, edit_prompt=prompt, output_path=output_path
-                        )
-                    else:
-                        # Edit by file path
-                        logger.info(
-                            f"Edit mode (FLASH): using file path {input_image_paths[0]}, output_path={output_path}"
-                        )
-                        thumbnail_images, metadata = enhanced_image_service.edit_image_by_path(
-                            instruction=prompt,
-                            file_path=input_image_paths[0],
-                            output_path=output_path,
-                        )
+                if file_id:
+                    files_api = services.files_api
+                    if files_api is None:
+                        raise ValidationError("file_id editing is unavailable: no Files API service")
+                    source = InputImage.from_file_data_part(
+                        files_api.create_file_data_part(file_id), file_id=file_id
+                    )
+                    logger.info(
+                        f"Edit mode ({selected_tier.value.upper()}): using file_id {file_id}, "
+                        f"output_path={output_path}"
+                    )
                 else:
-                    # PRO / NB2 edit path uses ProImageService (selected_service)
-                    # For file_id, prefer file_data parts to avoid downloading / base64.
+                    source = InputImage.from_path(input_image_paths[0])
+                    logger.info(
+                        f"Edit mode ({selected_tier.value.upper()}): using file path "
+                        f"{input_image_paths[0]}, output_path={output_path}"
+                    )
+                # Edits make one request, as in 0.5 (n applies to generation only).
+                result = await engine.edit(
+                    tier=selected_tier,
+                    instruction=prompt,
+                    source=source,
+                    thinking_level=thinking_level,
+                    output_path=output_path,
+                    handle_params=handle_params,
+                )
+                for meta in result.metadata:
                     if file_id:
-                        from ..services import get_files_api_service
-
-                        files_api_service = get_files_api_service()
-                        file_data_part = files_api_service.create_file_data_part(file_id)
-                        logger.info(
-                            f"Edit mode ({selected_tier.value.upper()}): using file_id {file_id}, output_path={output_path}"
-                        )
-                        thumbnail_images, metadata = selected_service.edit_images(
-                            instruction=prompt,
-                            file_data_part=file_data_part,
-                            output_path=output_path,
-                            thinking_level=(
-                                ThinkingLevel(thinking_level)
-                                if (thinking_level and selected_tier == ModelTier.NB2)
-                                else None
-                            ),
-                            use_storage=True,
-                        )
-                        for meta in metadata:
-                            if isinstance(meta, dict):
-                                meta.setdefault("parent_file_id", file_id)
+                        meta.setdefault("parent_file_id", file_id)
                     else:
-                        # Edit by file path (read bytes locally)
-                        src_path = input_image_paths[0]
-                        logger.info(
-                            f"Edit mode ({selected_tier.value.upper()}): using file path {src_path}, output_path={output_path}"
-                        )
-                        try:
-                            with open(src_path, "rb") as f:
-                                image_bytes = f.read()
-                            mime_type, _ = mimetypes.guess_type(src_path)
-                            if not mime_type or not mime_type.startswith("image/"):
-                                mime_type = "image/png"
-                            base64_data = base64.b64encode(image_bytes).decode("utf-8")
-                        except Exception as e:
-                            raise ValidationError(
-                                f"Failed to load input image {src_path}: {e}"
-                            ) from e
-
-                        thumbnail_images, metadata = selected_service.edit_images(
-                            instruction=prompt,
-                            base_image_b64=base64_data,
-                            mime_type=mime_type,
-                            output_path=output_path,
-                            thinking_level=(
-                                ThinkingLevel(thinking_level)
-                                if (thinking_level and selected_tier == ModelTier.NB2)
-                                else None
-                            ),
-                            use_storage=True,
-                        )
-                        for meta in metadata:
-                            if isinstance(meta, dict):
-                                meta.setdefault("source_path", src_path)
-
+                        meta.setdefault("source_path", input_image_paths[0])
             else:
-                # Generation mode (with optional input images for conditioning)
                 logger.info("Generate mode: creating new images")
-                if aspect_ratio:
-                    logger.info(f"Using aspect ratio override: {aspect_ratio}")
-
-                # Prepare input images by reading from file paths
-                input_images = None
-                if input_image_paths:
-                    input_images = []
-
-                    for path in input_image_paths:
-                        try:
-                            # Read image file
-                            with open(path, "rb") as f:
-                                image_bytes = f.read()
-
-                            # Detect MIME type
-                            mime_type, _ = mimetypes.guess_type(path)
-                            if not mime_type or not mime_type.startswith("image/"):
-                                mime_type = "image/png"  # Fallback
-
-                            # Convert to base64 for internal API use
-                            base64_data = base64.b64encode(image_bytes).decode("utf-8")
-                            input_images.append((base64_data, mime_type))
-
-                            logger.debug(f"Loaded input image: {path} ({mime_type})")
-
-                        except Exception as e:
-                            raise ValidationError(f"Failed to load input image {path}: {e}") from e
-
+                input_images = [InputImage.from_path(path) for path in input_image_paths or []]
+                if input_images:
                     logger.info(f"Loaded {len(input_images)} input images from file paths")
+                logger.info(f"Using {selected_tier.value.upper()} model: {model_info['model_id']}")
+                result = await engine.generate(
+                    tier=selected_tier,
+                    prompt=prompt,
+                    n=n,
+                    negative_prompt=negative_prompt,
+                    system_instruction=system_instruction,
+                    input_images=input_images,
+                    aspect_ratio=aspect_ratio,
+                    resolution=resolution,
+                    thinking_level=thinking_level,
+                    enable_grounding=enable_grounding,
+                    output_path=output_path,
+                    handle_params=handle_params,
+                )
+            thumbnail_images = result.previews
+            metadata = result.metadata
 
-                # Generate images following workflows.md pattern:
-                # M->G->FS->F->D (save full-res, create thumbnail, upload to Files API, track in DB)
-                # Route to correct service based on selected model tier
-                if selected_tier == ModelTier.PRO:
-                    # Use Pro service for high-quality generation
-                    logger.info(f"Using PRO model: {model_info['model_id']}")
-                    if aspect_ratio:
-                        logger.info(f"Using aspect ratio: {aspect_ratio}")
-                    if output_path:
-                        logger.info(f"Using output path: {output_path}")
-                    thumbnail_images, metadata = selected_service.generate_images(
-                        prompt=prompt,
-                        n=n,
-                        resolution=resolution,
-                        aspect_ratio=aspect_ratio,
-                        output_path=output_path,
-                        enable_grounding=enable_grounding,
-                        negative_prompt=negative_prompt,
-                        system_instruction=system_instruction,
-                        input_images=input_images,
-                        use_storage=True,
-                    )
-                elif selected_tier == ModelTier.NB2:
-                    # Use NB2 service (Flash speed + Pro quality, supports thinking)
-                    logger.info(f"Using NB2 model: {model_info['model_id']}")
-                    thumbnail_images, metadata = selected_service.generate_images(
-                        prompt=prompt,
-                        n=n,
-                        resolution=resolution,
-                        aspect_ratio=aspect_ratio,
-                        output_path=output_path,
-                        thinking_level=ThinkingLevel(thinking_level) if thinking_level else None,
-                        enable_grounding=enable_grounding,
-                        negative_prompt=negative_prompt,
-                        system_instruction=system_instruction,
-                        input_images=input_images,
-                        use_storage=True,
-                    )
-                else:
-                    # Use Flash service (via enhanced_image_service) for speed
-                    logger.info(f"Using FLASH model: {model_info['model_id']}")
-                    thumbnail_images, metadata = enhanced_image_service.generate_images(
-                        prompt=prompt,
-                        n=n,
-                        negative_prompt=negative_prompt,
-                        system_instruction=system_instruction,
-                        input_images=input_images,
-                        aspect_ratio=aspect_ratio,
-                        output_path=output_path,
-                    )
-
-            # Resolve return_full_image: tool param > server config > env var > default (false)
+            # Resolve return_full_image: tool param > server config (RETURN_FULL_IMAGE, default false)
             effective_return_full_image = return_full_image
             if effective_return_full_image is None:
-                from ..services import get_server_config
-
-                try:
-                    effective_return_full_image = get_server_config().return_full_image
-                except RuntimeError:
-                    effective_return_full_image = os.getenv(
-                        "RETURN_FULL_IMAGE", "false"
-                    ).strip().lower() in ("true", "1", "yes")
+                effective_return_full_image = services.server_config.return_full_image
 
             # Create response with file paths and thumbnails
             if metadata:
@@ -460,26 +354,6 @@ def register_generate_image_tool(server: FastMCP):
                         content=content,
                         structured_content=with_deprecations(structured_content, deprecations),
                     )
-
-                _attach_image_handles(
-                    metadata,
-                    output_path=output_path,
-                    kind="edited" if detected_mode == "edit" else "generated",
-                    prompt=prompt,
-                    model_id=model_info.get("model_id"),
-                    params={
-                        "mode": detected_mode,
-                        "model_tier": selected_tier.value,
-                        "model_id": model_info.get("model_id"),
-                        "requested_tier": model_tier,
-                        "n": n,
-                        "resolution": resolution,
-                        "aspect_ratio": aspect_ratio,
-                        "thinking_level": thinking_level,
-                        "grounding": enable_grounding,
-                        "negative_prompt": negative_prompt,
-                    },
-                )
 
                 # Replace thumbnails with full-resolution images if requested
                 if effective_return_full_image:
@@ -533,6 +407,11 @@ def register_generate_image_tool(server: FastMCP):
                         summary_lines.append("🔍 **Grounding**: Enabled (Google Search)")
                     if aspect_ratio in ("4:1", "1:4", "8:1", "1:8"):
                         summary_lines.append(f"📐 **Extreme Aspect Ratio**: {aspect_ratio}")
+                if result.errors:
+                    summary_lines.append(
+                        f"⚠️ {len(result.errors)} of {result.requested} request(s) failed: "
+                        f"{result.errors[0]}"
+                    )
                 summary_lines.append("")  # Blank line
 
                 # Add source information based on mode and inputs
@@ -667,70 +546,3 @@ def register_generate_image_tool(server: FastMCP):
             logger.error(f"Unexpected error in generate_image: {e}")
             raise
 
-
-def _attach_image_handles(
-    metadata: list[Any],
-    *,
-    output_path: str | None = None,
-    kind: str,
-    prompt: str,
-    model_id: str | None,
-    params: dict,
-) -> None:
-    """Add ``image_id`` and ``uri`` to each image's metadata (0.6 handles).
-
-    The handle always points at a copy the service owns inside the storage root
-    (design 6.5). A file the service wrote there itself is registered in place;
-    a file written to the caller's ``output_path`` belongs to the caller
-    (design 4.4), so the store keeps its own copy and the caller's file never
-    gets a row and is never expired or deleted, wherever it is. If the store is
-    unavailable or a file cannot be stored, the fields are None and the call
-    still succeeds: handles are additive in this release.
-    """
-    from ..services import get_image_store
-    from ..store import PathEscapeError
-
-    try:
-        store = get_image_store()
-    except RuntimeError:
-        store = None
-    for meta in metadata:
-        if not isinstance(meta, dict):
-            continue
-        meta["image_id"] = None
-        meta["uri"] = None
-        full_path = meta.get("full_path")
-        if store is None or not full_path:
-            continue
-        user_owned = bool(output_path) or bool(meta.get("output_path_used"))
-        try:
-            rec = None
-            if not user_owned:
-                try:
-                    rec = store.register_file(
-                        full_path, kind=kind, prompt=prompt, params=params, model_id=model_id
-                    )
-                except PathEscapeError:
-                    rec = None  # written outside the root: keep a managed copy instead
-            if rec is None:
-                with open(full_path, "rb") as f:
-                    data = f.read()
-                rec = store.store_bytes(
-                    data,
-                    kind=kind,
-                    prompt=prompt,
-                    params=params,
-                    model_id=model_id,
-                )
-        except Exception as e:
-            logging.getLogger(__name__).warning(f"Could not assign an image handle: {e}")
-            continue
-        meta["image_id"] = rec.image_id
-        meta["uri"] = rec.uri
-
-
-def _get_enhanced_image_service():
-    """Get the enhanced image service instance."""
-    from ..services import get_enhanced_image_service
-
-    return get_enhanced_image_service()

@@ -15,6 +15,7 @@ import pytest
 from nanobanana_mcp_server.config.settings import ServerConfig
 from nanobanana_mcp_server.core.server import NanoBananaMCP
 from nanobanana_mcp_server.store import ImageRecord, ImageStore, new_image_id
+from tests._fakes import fake_services
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -33,16 +34,21 @@ def _png() -> bytes:
 
 
 @pytest.fixture
-def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[ImageStore]:
+def app() -> NanoBananaMCP:
+    return NanoBananaMCP(ServerConfig())
+
+
+@pytest.fixture
+def store(tmp_path: Path, app: NanoBananaMCP) -> Iterator[ImageStore]:
     s = ImageStore(tmp_path / "images")
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_image_store", lambda: s)
+    app.services = fake_services(tmp_path, store=s)  # injected by the server lifespan
     yield s
     s.close()
 
 
 @pytest.fixture
-def server() -> FastMCP:
-    return NanoBananaMCP(ServerConfig()).server
+def server(app: NanoBananaMCP) -> FastMCP:
+    return app.server
 
 
 @pytest.fixture
@@ -122,12 +128,14 @@ async def test_unknown_id_is_invalid_params(
     assert exc.value.error.code == INVALID_PARAMS
 
 
-async def test_expired_id_is_invalid_params(tmp_path: Path, monkeypatch, server) -> None:
+async def test_expired_id_is_invalid_params(
+    tmp_path: Path, app: NanoBananaMCP, server: FastMCP
+) -> None:
     from datetime import UTC, datetime, timedelta
 
     now = [datetime(2026, 1, 1, tzinfo=UTC)]
     s = ImageStore(tmp_path / "images", retention_days=1, clock=lambda: now[0])
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_image_store", lambda: s)
+    app.services = fake_services(tmp_path, store=s)
     rec = s.store_bytes(_png())
     now[0] += timedelta(days=1)
     async with Client(server) as client:
@@ -137,11 +145,12 @@ async def test_expired_id_is_invalid_params(tmp_path: Path, monkeypatch, server)
     s.close()
 
 
-async def test_store_unavailable_is_invalid_params(server: FastMCP, monkeypatch) -> None:
-    def missing() -> ImageStore:
-        raise RuntimeError("not initialized")
-
-    monkeypatch.setattr("nanobanana_mcp_server.services.get_image_store", missing)
+@pytest.mark.parametrize("services", ["none", "store_failed"])
+async def test_store_unavailable_is_invalid_params(
+    tmp_path: Path, app: NanoBananaMCP, server: FastMCP, services: str
+) -> None:
+    # No services at all, or services whose store failed to open.
+    app.services = None if services == "none" else fake_services(tmp_path, store=None)
     async with Client(server) as client:
         with pytest.raises(MCPError) as exc:
             await client.read_resource_mcp(f"nanobanana://images/{new_image_id()}")

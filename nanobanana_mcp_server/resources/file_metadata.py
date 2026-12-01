@@ -1,6 +1,6 @@
 from fastmcp import FastMCP
 from typing import Dict, Any
-from ..services import get_file_service
+from ..services import services_from
 from ..core.exceptions import FileOperationError, ValidationError
 import logging
 
@@ -19,7 +19,9 @@ def register_file_metadata_resource(server: FastMCP):
             logger.debug(f"Fetching metadata for file: {name}")
 
             # Get service
-            file_service = get_file_service()
+            file_service = services_from().file_service
+            if file_service is None:
+                raise FileOperationError("File service is not configured")
 
             # Get file metadata
             metadata = file_service.get_file_metadata(name)

@@ -7,7 +7,8 @@ from fastmcp import FastMCP
 from typing import Dict, Any
 import logging
 
-from ..core.progress_tracker import get_progress_tracker, OperationStatus
+from ..core.progress_tracker import OperationStatus
+from ..services import services_from
 from ..core.exceptions import ValidationError
 
 
@@ -30,7 +31,7 @@ def register_operation_status_resources(server: FastMCP):
         try:
             logger.debug(f"Getting progress for operation: {operation_id}")
 
-            tracker = get_progress_tracker()
+            tracker = services_from().progress
             operation = tracker.get_operation(operation_id)
 
             if not operation:
@@ -89,7 +90,7 @@ def register_operation_status_resources(server: FastMCP):
         logger = logging.getLogger(__name__)
 
         try:
-            tracker = get_progress_tracker()
+            tracker = services_from().progress
 
             # Get all operations
             operations = tracker.list_operations()

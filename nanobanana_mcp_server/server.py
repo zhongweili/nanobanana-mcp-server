@@ -10,7 +10,6 @@ import logging
 import os
 import sys
 
-from . import services
 from .config.settings import (
     GeminiConfig,
     ModelSelectionConfig,
@@ -19,6 +18,7 @@ from .config.settings import (
 )
 from .core.exceptions import ConfigurationError
 from .core.server import NanoBananaMCP
+from .services import build_services
 from .utils.logging_utils import setup_logging
 
 
@@ -48,17 +48,9 @@ def create_app():
             f"Default model: {describe_default_model(ModelSelectionConfig.from_env().default_tier)}"
         )
 
-        # Initialize services first
-        services.initialize_services(server_config, gemini_config)
-
-        # Get services from the global registry (don't create new instances)
-        image_service = services.get_image_service()
-
-        # Create and configure server
-        app = NanoBananaMCP(server_config)
-
-        # Inject dependencies from the global registry
-        app.image_service = image_service
+        # Build the services once; the server lifespan opens the store and
+        # injects them into every request.
+        app = NanoBananaMCP(server_config, build_services(server_config, gemini_config))
 
         logger.info("Server initialized successfully")
 
@@ -91,17 +83,9 @@ def create_wrapper_app() -> NanoBananaMCP:
             f"Default model: {describe_default_model(ModelSelectionConfig.from_env().default_tier)}"
         )
 
-        # Initialize services first
-        services.initialize_services(server_config, gemini_config)
-
-        # Get services from the global registry (don't create new instances)
-        image_service = services.get_image_service()
-
-        # Create and configure server
-        app = NanoBananaMCP(server_config)
-
-        # Inject dependencies from the global registry
-        app.image_service = image_service
+        # Build the services once; the server lifespan opens the store and
+        # injects them into every request.
+        app = NanoBananaMCP(server_config, build_services(server_config, gemini_config))
 
         logger.info("Server initialized successfully")
         return app

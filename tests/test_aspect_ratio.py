@@ -9,7 +9,8 @@ This module tests the aspect ratio feature added in PR #3, including:
 """
 
 import pytest
-from unittest.mock import Mock, patch, MagicMock
+import asyncio
+from unittest.mock import AsyncMock, Mock, patch, MagicMock
 from google.genai import types as gx
 
 from nanobanana_mcp_server.services.gemini_client import GeminiClient
@@ -104,10 +105,9 @@ class TestGeminiClientAspectRatio:
         server_config, gemini_config = mock_config
         client = GeminiClient(server_config, gemini_config)
 
-        # Mock the underlying genai client
+        # Mock the underlying genai client (async surface: client.aio.models)
         client._client = Mock()
-        client._client.models = Mock()
-        client._client.models.generate_content = Mock()
+        client._client.aio.models.generate_content = AsyncMock()
 
         return client
 
@@ -120,7 +120,7 @@ class TestGeminiClientAspectRatio:
             mock_gx.GenerateContentConfig = Mock()
 
             # Call generate_content with aspect_ratio
-            gemini_client.generate_content(contents=["test prompt"], aspect_ratio="16:9")
+            asyncio.run(gemini_client.generate_content(contents=["test prompt"], aspect_ratio="16:9"))
 
             # Verify ImageConfig was called with aspect_ratio
             call_kwargs = mock_gx.ImageConfig.call_args[1]
@@ -133,7 +133,7 @@ class TestGeminiClientAspectRatio:
             mock_gx.ImageConfig = Mock()
 
             # Call without aspect_ratio
-            gemini_client.generate_content(contents=["test prompt"])
+            asyncio.run(gemini_client.generate_content(contents=["test prompt"]))
 
             # Verify ImageConfig was NOT called (no config to set)
             mock_gx.ImageConfig.assert_not_called()
@@ -149,10 +149,12 @@ class TestGeminiClientAspectRatio:
             mock_gx.GenerateContentConfig = Mock()
 
             # Provide both config dict and aspect_ratio
-            gemini_client.generate_content(
-                contents=["test"],
-                aspect_ratio="16:9",
-                config={"resolution": "4k"},  # dict config, not GenerateContentConfig
+            asyncio.run(
+                gemini_client.generate_content(
+                    contents=["test"],
+                    aspect_ratio="16:9",
+                    config={"resolution": "4k"},  # dict config, not GenerateContentConfig
+                )
             )
 
         # Verify no warning was logged (config dict + aspect_ratio is valid)
@@ -165,7 +167,7 @@ class TestGeminiClientAspectRatio:
             mock_gx.ImageConfig = Mock()
             mock_gx.GenerateContentConfig = Mock()
 
-            gemini_client.generate_content(contents=["test"], aspect_ratio="16:9")
+            asyncio.run(gemini_client.generate_content(contents=["test"], aspect_ratio="16:9"))
 
             # Check that GenerateContentConfig was called with response_modalities
             call_kwargs = mock_gx.GenerateContentConfig.call_args[1]
@@ -251,30 +253,31 @@ class TestAspectRatioIntegration:
 class TestAspectRatioServicePropagation:
     """Test that aspect_ratio propagates through service layers."""
 
-    def test_enhanced_image_service_accepts_aspect_ratio(self):
-        """Test EnhancedImageService.generate_images accepts aspect_ratio."""
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
+    def test_engine_generate_accepts_aspect_ratio(self):
+        """ImageEngine.generate (every tier's generation path) accepts aspect_ratio."""
+        from nanobanana_mcp_server.engine import ImageEngine
         import inspect
 
-        # Check method signature
-        sig = inspect.signature(EnhancedImageService.generate_images)
+        sig = inspect.signature(ImageEngine.generate)
         assert "aspect_ratio" in sig.parameters
 
-    def test_file_image_service_accepts_aspect_ratio(self):
-        """Test FileImageService.generate_images accepts aspect_ratio."""
-        from nanobanana_mcp_server.services.file_image_service import FileImageService
+    def test_gemini_client_generate_images_accepts_aspect_ratio(self):
+        """GeminiClient.generate_images passes aspect_ratio on to the request config."""
         import inspect
 
-        sig = inspect.signature(FileImageService.generate_images)
+        sig = inspect.signature(GeminiClient.generate_images)
         assert "aspect_ratio" in sig.parameters
 
-    def test_image_service_accepts_aspect_ratio(self):
-        """Test ImageService.generate_images accepts aspect_ratio."""
-        from nanobanana_mcp_server.services.image_service import ImageService
-        import inspect
+    def test_engine_sends_aspect_ratio_to_gemini(self, tmp_path):
+        """The ratio reaches the request's ImageConfig for every tier."""
+        from nanobanana_mcp_server.config.settings import ModelTier
+        from tests._fakes import fake_services, models_of
 
-        sig = inspect.signature(ImageService.generate_images)
-        assert "aspect_ratio" in sig.parameters
+        services = fake_services(tmp_path)
+        for tier in (ModelTier.FLASH, ModelTier.PRO, ModelTier.NB2):
+            asyncio.run(services.engine.generate(tier=tier, prompt="x", aspect_ratio="16:9"))
+            config = models_of(services, tier).calls[-1]["config"]
+            assert config.image_config.aspect_ratio == "16:9"
 
 
 # Test configuration

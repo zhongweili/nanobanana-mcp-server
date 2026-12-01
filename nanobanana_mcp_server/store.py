@@ -131,7 +131,7 @@ class ImageRecord:
     image_id: str
     owner: str
     kind: str  # generated | edited | imported
-    storage_key: str  # relative to root; absolute only for files outside the root
+    storage_key: str  # always a path relative to the storage root
     sha256: str
     mime_type: str
     created_at: str
@@ -368,6 +368,15 @@ class PathEscapeError(ValueError):
     """A storage key resolved outside the storage root (``..`` or a symlink)."""
 
 
+def _is_state_db(parts: tuple[str, ...]) -> bool:
+    """``.nanobanana/state.db*`` in any letter case (case-insensitive filesystems)."""
+    return (
+        len(parts) == 2
+        and parts[0].casefold() == STATE_DIRNAME.casefold()
+        and parts[1].casefold().startswith("state.db")
+    )
+
+
 class BlobStore:
     """Files under one root directory, written atomically, deleted only inside the root.
 
@@ -439,8 +448,14 @@ class BlobStore:
     def write_bytes(self, key: str, data: bytes) -> Path:
         """Atomically write ``data`` at root-relative ``key``: temp file, fsync, ``os.replace``."""
         target = self.resolve_inside(key)
-        if target == self.root or target == self.state_dir:
+        # Case-insensitive: on APFS/NTFS ".NANOBANANA" is the state directory too.
+        if str(target).casefold() in (
+            str(self.root).casefold(),
+            str(self.state_dir).casefold(),
+        ):
             raise PathEscapeError(f"storage key names a directory, not a file: {key!r}")
+        if _is_state_db(target.relative_to(self.root).parts):
+            raise PathEscapeError(f"storage key names the store database: {key!r}")
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.tmp_dir / f"{secrets.token_hex(8)}.part"
         try:
@@ -473,7 +488,7 @@ class BlobStore:
         ):
             logger.info("Not deleting %r: not a plain root-relative key", key)
             return False
-        if parts[0] == STATE_DIRNAME and len(parts) == 2 and parts[1].startswith("state.db"):
+        if _is_state_db(parts):
             logger.warning("Not deleting %r: store database", key)
             return False
         return self._unlink_nofollow(parts, key)
@@ -589,7 +604,6 @@ class ImageStore:
         self.state = StateStore(self.blobs.state_dir / "state.db")
         self.retention_days = retention_days or None
         self.clock = clock
-        self._last_purge: datetime | None = None
 
     @classmethod
     def open(
@@ -626,17 +640,14 @@ class ImageStore:
             return None
         return format_ts(created + timedelta(days=self.retention_days))
 
-    def _maybe_purge(self) -> None:
-        now = self.clock()
-        if self._last_purge is None or (now - self._last_purge).total_seconds() >= (
-            PURGE_INTERVAL_SECONDS
-        ):
-            self.purge_expired()
-
     def purge_expired(self) -> int:
-        """Delete rows whose ``expires_at`` has been reached, plus their own files."""
+        """Delete rows whose ``expires_at`` has been reached, plus their own files.
+
+        Runs at startup and then hourly from the server lifespan's background
+        task (``AppServices.purge_loop``); reads never purge, they only hide
+        expired rows.
+        """
         now = self.clock()
-        self._last_purge = now
         removed = 0
         for rec in self.state.expired_images(now):
             self._delete_record(rec)
@@ -805,7 +816,6 @@ class ImageStore:
         """The live record for a handle, or None if malformed, unknown or expired."""
         if not is_valid_image_id(image_id):
             return None
-        self._maybe_purge()
         rec = self.state.get_image(image_id)
         if rec is None or rec.is_expired(self.clock()):
             return None
