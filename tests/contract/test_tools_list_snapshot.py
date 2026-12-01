@@ -2,7 +2,8 @@
 
 Any change to a tool name, parameter, schema, description or annotation shows
 up as a snapshot diff. 0.6 T5 added ``list_models`` and made ``model_tier`` an
-enum generated from the model registry.
+enum generated from the model registry. 0.6 T6 rewrote ``generate_image`` and added
+``edit_image`` (design 3.3/3.4; local profile shown here, see test_remote_schema.py).
 Regenerate deliberately with ``UPDATE_SNAPSHOTS=1 uv run pytest tests/contract``.
 """
 
@@ -49,7 +50,8 @@ async def test_tools_list_is_sorted_by_name(app_server: FastMCP) -> None:
     names = [tool["name"] for tool in raw["tools"]]
     assert names == sorted(names)
     assert names == [
-        "generate_image", "list_models", "maintenance", "show_output_stats", "upload_file"
+        "edit_image", "generate_image", "list_models", "maintenance", "show_output_stats",
+        "upload_file",
     ]
 
 

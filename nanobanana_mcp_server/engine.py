@@ -234,10 +234,10 @@ class ImageEngine:
             spec = self.registry.get(name)
         except (KeyError, ValueError) as e:
             raise ValidationError(str(e)) from None
-        client = self.clients.get(spec.name) or self.clients.get(spec.family)
-        if client is None:
+        configured = self.clients.get(spec.name) or self.clients.get(spec.family)
+        if configured is None:
             raise ValidationError(f"No Gemini client configured for model tier {spec.name!r}")
-        return _Target(spec.name, spec.family, client, spec.candidates, spec.pinned_by)
+        return _Target(spec.name, spec.family, configured, spec.candidates, spec.pinned_by)
 
     # --- public API ----------------------------------------------------------------
 
@@ -256,6 +256,7 @@ class ImageEngine:
         enable_grounding: bool = False,
         output_path: str | None = None,
         handle_params: dict[str, Any] | None = None,
+        parent_ids: Sequence[str] = (),
     ) -> EngineResult:
         """Text (plus optional reference images) to ``n`` images, requested concurrently.
 
@@ -295,6 +296,7 @@ class ImageEngine:
             "aspect_ratio": aspect_ratio,
             "mime_type": f"image/{cfg.default_image_format}",
             "synthid_watermark": True,
+            "parent_ids": list(parent_ids),
         }
         if flash:
             base_meta.update({"type": "generation", "database_id": None, "files_api": None})
@@ -340,18 +342,31 @@ class ImageEngine:
         thinking_level: ThinkingLevel | str | None = None,
         output_path: str | None = None,
         handle_params: dict[str, Any] | None = None,
+        references: Sequence[InputImage] = (),
+        resolution: str | None = None,
+        aspect_ratio: str | None = None,
+        parent_ids: Sequence[str] = (),
     ) -> EngineResult:
-        """Edit one source image; ``n`` requests run concurrently."""
+        """Edit one source image (plus optional reference images); ``n`` requests run
+        concurrently. ``resolution`` None lets the model follow the source image."""
         _check_count(n)
         target = self._target(tier)
         client = target.client
         cfg = client.gemini_config
         flash = target.family == "flash"
         part = source.to_part()  # validates MIME before any call
+        ref_parts = [img.to_part() for img in references]
+        if aspect_ratio and not flash:
+            validate_aspect_ratio_string(
+                aspect_ratio,
+                allow_extreme=bool(getattr(cfg, "supports_extreme_aspect_ratios", False)),
+            )
 
         text = instruction if flash else instruction + EDIT_QUALITY_SUFFIX
         level = None if flash else self._thinking_value(cfg, thinking_level)
-        config = {"thinking_level": level} if level else None
+        config: dict[str, Any] | None = {"thinking_level": level} if level else None
+        if resolution and not flash:
+            config = {**(config or {}), "resolution": resolution}
         base_meta: dict[str, Any] = {
             "model": target.chain[0],
             "model_tier": target.tier,
@@ -361,15 +376,18 @@ class ImageEngine:
             "source_mime_type": source.mime_type,
             "result_mime_type": f"image/{cfg.default_image_format}",
             "synthid_watermark": True,
+            "aspect_ratio": aspect_ratio,
+            "parent_ids": list(parent_ids),
         }
         if not flash:
             base_meta["thinking_level"] = level
             base_meta["media_resolution"] = self._media_resolution(cfg)
+            base_meta["resolution"] = resolution
 
         plan = _Plan(
-            contents=[part, text],
+            contents=[part, *ref_parts, text],
             config=config,
-            aspect_ratio=None,
+            aspect_ratio=aspect_ratio,
             system_instruction=None,
             grounding=False,
             base_meta=base_meta,
@@ -586,7 +604,11 @@ class ImageEngine:
             default_filename=default_name,
             image_index=index,
         )
-        _write_atomic(full_path, data)
+        if output_path:
+            # Design 6.5: never overwrite the caller's files; take the next free name.
+            full_path = _write_new(full_path, data)
+        else:
+            _write_atomic(full_path, data)
 
         thumb_path: str | None = f"{os.path.splitext(full_path)[0]}_thumb.jpeg"
         try:
@@ -611,6 +633,7 @@ class ImageEngine:
         meta["image_id"], meta["uri"] = self._assign_handle(
             full_path, data, user_owned=bool(output_path), kind=kind, prompt=prompt,
             params=handle_params, model_id=meta.get("model"),
+            parent_ids=list(meta.get("parent_ids") or []),
         )
         logger.info(f"Saved image to {full_path} ({len(data)} bytes, {width}x{height})")
         return EngineImage(preview=preview, metadata=meta)
@@ -625,6 +648,7 @@ class ImageEngine:
         prompt: str,
         params: dict[str, Any] | None,
         model_id: str | None,
+        parent_ids: list[str] | None = None,
     ) -> tuple[str | None, str | None]:
         """Handle for a written image (design 4.3/6.5; behaviour from 0.6 T3).
 
@@ -642,13 +666,15 @@ class ImageEngine:
             if not user_owned:
                 try:
                     rec = store.register_file(
-                        full_path, kind=kind, prompt=prompt, params=params, model_id=model_id
+                        full_path, kind=kind, prompt=prompt, params=params, model_id=model_id,
+                        parent_ids=parent_ids,
                     )
                 except PathEscapeError:
                     rec = None  # written outside the root: keep a managed copy instead
             if rec is None:
                 rec = store.store_bytes(
-                    data, kind=kind, prompt=prompt, params=params, model_id=model_id
+                    data, kind=kind, prompt=prompt, params=params, model_id=model_id,
+                    parent_ids=parent_ids,
                 )
         except Exception as e:
             logger.warning(f"Could not assign an image handle: {e}")
@@ -758,3 +784,41 @@ def _write_atomic(path: str, data: bytes) -> None:
         with contextlib.suppress(OSError):
             os.unlink(tmp)
         raise
+
+
+def _write_new(path: str, data: bytes) -> str:
+    """Write ``data`` to ``path`` or, if that name is taken, to ``stem-1.ext``, ``stem-2.ext``…
+
+    The bytes go to a fresh temporary sibling first; ``os.link`` then publishes
+    them under a name only if nothing (not even a dangling symlink) has it, so an
+    existing file is never replaced. Filesystems without hard links fall back to
+    an exclusive ``O_EXCL | O_NOFOLLOW`` create. Returns the path written.
+    """
+    directory, name = os.path.split(path)
+    directory = directory or "."
+    stem, ext = os.path.splitext(name)
+    os.makedirs(directory, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=directory, prefix=".nanobanana-", suffix=TEMP_FILE_SUFFIX)
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+        for k in range(1000):
+            candidate = path if k == 0 else os.path.join(directory, f"{stem}-{k}{ext}")
+            try:
+                os.link(tmp, candidate, follow_symlinks=False)
+                return candidate
+            except FileExistsError:
+                continue
+            except OSError:
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
+                try:
+                    out = os.open(candidate, flags, 0o644)
+                except FileExistsError:
+                    continue
+                with os.fdopen(out, "wb") as f:
+                    f.write(data)
+                return candidate
+        raise ImageProcessingError(f"No free file name next to {path}")
+    finally:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)

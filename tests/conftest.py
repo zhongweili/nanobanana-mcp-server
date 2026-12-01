@@ -14,6 +14,11 @@ _MODEL_REGISTRY_ENV = (
     "NANOBANANA_NB2_MODEL",
     "NANOBANANA_PRO_MODEL",
     "NANOBANANA_FLASH_MODEL",
+    # 0.6 tool surface (design 3.5, 3.7, 6.5): profile, preview default, sources.
+    "NANOBANANA_PROFILE",
+    "NANOBANANA_PREVIEW",
+    "NANOBANANA_ALLOWED_DIRS",
+    "NANOBANANA_ALLOW_HTTPS_SOURCES",
 )
 
 

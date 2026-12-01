@@ -5,7 +5,7 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
-from ..core.exceptions import ADCConfigurationError
+from ..core.exceptions import ADCConfigurationError, ConfigurationError
 from .constants import AUTH_ERROR_MESSAGES
 
 
@@ -58,6 +58,12 @@ class ServerConfig:
     gcp_project_id: str | None = None
     gcp_region: str = "global"
     gemini_base_url: str | None = None
+    # 0.6 tool surface (design 3.5, 3.7, 6.5, 10.3)
+    profile: str = "local"  # local | remote (NANOBANANA_PROFILE; else by transport)
+    preview_default: str = "thumbnail"  # NANOBANANA_PREVIEW; RETURN_FULL_IMAGE=true -> full
+    allowed_dirs: tuple[str, ...] = ()  # NANOBANANA_ALLOWED_DIRS; empty -> defaults
+    allow_https_sources: bool = False  # NANOBANANA_ALLOW_HTTPS_SOURCES
+    full_preview_max_bytes: int | None = None  # None -> 8 MB local, 2 MB remote
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -105,6 +111,13 @@ class ServerConfig:
         output_path.mkdir(parents=True, exist_ok=True)
 
         gemini_base_url = os.getenv("GEMINI_BASE_URL", "").strip() or None
+        transport = os.getenv("FASTMCP_TRANSPORT", "stdio")
+        return_full_image = os.getenv("RETURN_FULL_IMAGE", "false").strip().lower() in (
+            "true",
+            "1",
+            "yes",
+        )
+        from ..sources import parse_allowed_dirs
 
         return cls(
             gemini_api_key=api_key,
@@ -112,14 +125,49 @@ class ServerConfig:
             gcp_project_id=gcp_project,
             gcp_region=gcp_region,
             gemini_base_url=gemini_base_url,
-            transport=os.getenv("FASTMCP_TRANSPORT", "stdio"),
+            transport=transport,
             host=os.getenv("FASTMCP_HOST", "127.0.0.1"),
             port=int(os.getenv("FASTMCP_PORT", "9000")),
             mask_error_details=os.getenv("FASTMCP_MASK_ERRORS", "false").lower() == "true",
             image_output_dir=str(output_path),
-            return_full_image=os.getenv("RETURN_FULL_IMAGE", "false").strip().lower()
-            in ("true", "1", "yes"),
+            return_full_image=return_full_image,
+            profile=resolve_profile(os.getenv("NANOBANANA_PROFILE"), transport),
+            preview_default=resolve_preview_default(
+                os.getenv("NANOBANANA_PREVIEW"), return_full_image
+            ),
+            allowed_dirs=tuple(parse_allowed_dirs(os.getenv("NANOBANANA_ALLOWED_DIRS"))),
+            allow_https_sources=_env_flag("NANOBANANA_ALLOW_HTTPS_SOURCES"),
         )
+
+
+PROFILES = ("local", "remote")
+PREVIEW_MODES = ("thumbnail", "full", "none")
+
+
+def _env_flag(name: str) -> bool:
+    return os.getenv(name, "").strip().lower() in ("true", "1", "yes")
+
+
+def resolve_profile(value: str | None, transport: str) -> str:
+    """``NANOBANANA_PROFILE`` if set; otherwise STDIO is local and HTTP is remote (design 10.3)."""
+    name = (value or "").strip().lower()
+    if not name:
+        return "remote" if transport.strip().lower() == "http" else "local"
+    if name not in PROFILES:
+        raise ConfigurationError(f"NANOBANANA_PROFILE must be one of {PROFILES}, got {value!r}")
+    return name
+
+
+def resolve_preview_default(value: str | None, return_full_image: bool = False) -> str:
+    """``NANOBANANA_PREVIEW``; the deprecated ``RETURN_FULL_IMAGE=true`` means ``full``."""
+    name = (value or "").strip().lower()
+    if not name:
+        return "full" if return_full_image else "thumbnail"
+    if name not in PREVIEW_MODES:
+        raise ConfigurationError(
+            f"NANOBANANA_PREVIEW must be one of {PREVIEW_MODES}, got {value!r}"
+        )
+    return name
 
 
 def _env_model_override(env_var: str, default: str) -> str:

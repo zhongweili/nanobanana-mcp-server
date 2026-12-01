@@ -532,8 +532,8 @@ async def test_tool_reaches_services_through_the_lifespan(tmp_path: Path) -> Non
         result = await client.call_tool(
             "generate_image", {"prompt": "x", "n": 3, "model_tier": "nb2"}
         )
-    assert result.structured_content["requested"] == 3
-    assert result.structured_content["returned"] == 2
+    assert result.structured_content["request"]["n_requested"] == 3
+    assert result.structured_content["request"]["n_returned"] == 2
     assert "1 of 3 request(s) failed" in result.content[0].text
 
 
@@ -565,10 +565,12 @@ def test_engine_generate_defaults_to_no_grounding(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tier", ["nb2", "pro"])
-@pytest.mark.parametrize("extra", [{}, {"enable_grounding": True}])
-async def test_generate_image_tool_never_sends_google_search(
-    tmp_path: Path, tier: str, extra: dict[str, Any]
+@pytest.mark.parametrize(("extra", "searches"), [({}, 0), ({"enable_grounding": True}, 1)])
+async def test_generate_image_tool_sends_google_search_only_when_asked(
+    tmp_path: Path, tier: str, extra: dict[str, Any], searches: int
 ) -> None:
+    # 0.6 T6: grounding defaults to off and enable_grounding=true really sends the
+    # google_search tool (design 12.1 #7); T4 kept it off whatever the flag said.
     app = NanoBananaMCP(ServerConfig())
     app.services = fake_services(tmp_path)
     async with Client(app.server) as client:
@@ -577,9 +579,8 @@ async def test_generate_image_tool_never_sends_google_search(
         )
     calls = models_of(app.services, ModelTier(tier)).calls
     assert len(calls) == 1
-    assert _search_tools(calls[0]["config"]) == []
-    assert result.structured_content["grounding_enabled"] is False
-    assert "Grounding" not in result.content[0].text
+    assert len(_search_tools(calls[0]["config"])) == searches
+    assert result.structured_content["request"]["grounding"] is bool(searches)
 
 
 # --- R2: legacy file://images listing (L1c P2-1) ---------------------------------------------
@@ -875,3 +876,75 @@ def test_lifespan_exit_gives_up_on_a_stuck_purge_and_closes(
     assert order == ["close", "purge-done"]
     assert any("still running after 0.05s" in r.getMessage() for r in caplog.records)
     assert services.store is None
+
+
+# --- R-T-P11-006 P2-2: the store is closed even if stopping the purge fails -------------------
+
+
+@pytest.mark.parametrize("failure", [RuntimeError("purge exploded"), asyncio.CancelledError()])
+def test_lifespan_exit_closes_the_store_when_stopping_the_purge_fails(
+    tmp_path: Path, failure: BaseException
+) -> None:
+    closed: list[bool] = []
+
+    def opener() -> ImageStore:
+        store = ImageStore(tmp_path / "root")
+        real_close = store.close
+
+        def close() -> None:
+            closed.append(True)
+            real_close()
+
+        store.close = close  # type: ignore[method-assign]
+        return store
+
+    services = fake_services(tmp_path)
+    services.store_opener = opener
+
+    async def stop(task: asyncio.Task[None]) -> None:
+        task.cancel()
+        raise failure
+
+    services._stop_purge = stop  # type: ignore[method-assign]
+
+    async def scenario() -> None:
+        async with services.running():
+            assert services.store is not None
+
+    with pytest.raises(type(failure)):
+        run(scenario())
+    assert closed == [True]
+    assert services.store is None
+
+
+# --- output_path never overwrites (design 6.5) -----------------------------------------------
+
+
+def test_output_path_takes_the_next_free_name(tmp_path: Path) -> None:
+    from nanobanana_mcp_server.engine import _write_new
+
+    target = tmp_path / "out.png"
+    target.write_bytes(b"old")
+    (tmp_path / "out-1.png").symlink_to(tmp_path / "nowhere")  # a dangling link is taken too
+    written = _write_new(str(target), b"new")
+    assert written == str(tmp_path / "out-2.png")
+    assert target.read_bytes() == b"old" and Path(written).read_bytes() == b"new"
+    assert not (tmp_path / "nowhere").exists()
+    assert [p.name for p in tmp_path.iterdir() if p.name.startswith(".nanobanana-")] == []
+
+
+def test_output_path_without_hard_links_falls_back_to_exclusive_create(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import errno
+
+    from nanobanana_mcp_server import engine as engine_mod
+
+    def no_links(*args: Any, **kwargs: Any) -> None:
+        raise OSError(errno.EPERM, "hard links unsupported")
+
+    monkeypatch.setattr(engine_mod.os, "link", no_links)
+    (tmp_path / "a.png").write_bytes(b"old")
+    written = engine_mod._write_new(str(tmp_path / "a.png"), b"new")
+    assert written == str(tmp_path / "a-1.png") and Path(written).read_bytes() == b"new"
+    assert (tmp_path / "a.png").read_bytes() == b"old"

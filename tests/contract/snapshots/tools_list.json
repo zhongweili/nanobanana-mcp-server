@@ -9,14 +9,29 @@
         }
       },
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
         "openWorldHint": true,
         "readOnlyHint": false,
-        "title": "Generate or edit images (Multi-Model: Flash & Pro)"
+        "title": "Edit an image"
       },
-      "description": "Generate new images or edit existing images using natural language instructions.\n\nSupports multiple input modes:\n1. Pure generation: Just provide a prompt to create new images\n2. Multi-image conditioning: Provide up to 3 input images using input_image_path_1/2/3 parameters\n3. File ID editing: Edit previously uploaded images using Files API ID\n4. File path editing: Edit local images by providing single input image path\n\nAutomatically detects mode based on parameters or can be explicitly controlled.\nInput images are read from the local filesystem to avoid massive token usage.\nReturns both MCP image content blocks and structured JSON with metadata.",
+      "description": "Change an existing image by instruction and return new image(s); the original is never modified. The image to edit is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id. Up to 2 extra reference images (style, objects to add) are accepted the same way. Every result image gets an image_id handle that later calls accept as a source; handles stay valid until the image is deleted or the retention period set by NANOBANANA_RETENTION_DAYS ends (no expiry by default).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
+          "approved_cost_usd": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Spend (USD) the user already approved for this call; only needed when the client cannot show a confirmation. Accepted but not enforced yet."
+          },
           "aspect_ratio": {
             "anyOf": [
               {
@@ -43,74 +58,76 @@
               }
             ],
             "default": null,
-            "description": "Optional output aspect ratio (e.g., '16:9'). Standard: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9. Extreme (nb2 only): 4:1, 1:4, 8:1, 1:8."
+            "description": "Aspect ratio; empty keeps the model's choice. 4:1, 1:4, 8:1 and 1:8 need a tier that supports extreme ratios (nb2)."
           },
-          "enable_grounding": {
-            "default": true,
-            "description": "Enable Google Search grounding for factual accuracy (NB2 and Pro models). Useful for real-world subjects. Default: true.",
-            "type": "boolean"
+          "image": {
+            "description": "The image to edit: an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
+            "minLength": 1,
+            "type": "string"
           },
-          "file_id": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "Files API file ID to use as input/edit source (e.g., 'files/abc123'). If provided, this takes precedence over input_image_path_* parameters for the primary input."
-          },
-          "input_image_path_1": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "Path to the first input image (png, jpg, jpeg, webp, or gif)."
-          },
-          "input_image_path_2": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "Path to the second input image (png, jpg, jpeg, webp, or gif)."
-          },
-          "input_image_path_3": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "Path to the third input image (png, jpg, jpeg, webp, or gif)."
-          },
-          "mode": {
-            "default": "auto",
-            "description": "Operation mode: 'generate' for new image creation, 'edit' for modifying existing images. Auto-detected based on input parameters if not specified.",
+          "instruction": {
+            "description": "What to change, e.g. 'make the sky stormy'.",
+            "maxLength": 8192,
+            "minLength": 1,
             "type": "string"
           },
           "model_tier": {
+            "default": "auto",
+            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
+            "enum": [
+              "nb2",
+              "pro",
+              "flash",
+              "auto"
+            ],
+            "type": "string",
+            "x-mcp-header": "Model"
+          },
+          "n": {
+            "default": 1,
+            "description": "Number of variants (the model may return fewer).",
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Also save a copy at this local file or directory (ending with '/'). The file name must end with .png, .jpg, .jpeg, .webp or .gif; existing files are never overwritten (a numbered name is used); must be inside the allowed directories."
+          },
+          "preview": {
+            "default": "thumbnail",
+            "description": "What to inline per image: 'thumbnail' (512px JPEG), 'full' (the original; falls back to thumbnails above the size limit) or 'none'.",
+            "enum": [
+              "thumbnail",
+              "full",
+              "none"
+            ],
+            "type": "string"
+          },
+          "reference_images": {
+            "default": [],
+            "description": "Extra reference images (0-2). Each is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 2,
+            "type": "array"
+          },
+          "resolution": {
             "anyOf": [
               {
                 "enum": [
-                  "nb2",
-                  "pro",
-                  "flash",
-                  "auto"
+                  "1k",
+                  "2k",
+                  "4k"
                 ],
                 "type": "string"
               },
@@ -118,12 +135,330 @@
                 "type": "null"
               }
             ],
+            "default": null,
+            "description": "Output resolution; empty lets the model follow the source image. 'flash' supports only '1k'."
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "enum": [
+                  "low",
+                  "high"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reasoning depth for tiers that support it (nb2)."
+          }
+        },
+        "required": [
+          "image",
+          "instruction"
+        ],
+        "type": "object"
+      },
+      "name": "edit_image",
+      "outputSchema": {
+        "properties": {
+          "cost": {
+            "properties": {
+              "budget_remaining_usd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "confirmed": {
+                "type": "boolean"
+              },
+              "estimated_usd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "images": {
+            "items": {
+              "properties": {
+                "created_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "download_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expires_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "height": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "image_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "generated",
+                    "edited",
+                    "imported"
+                  ],
+                  "type": "string"
+                },
+                "mime_type": {
+                  "type": "string"
+                },
+                "output_file": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "parent_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "size_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "width": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "created_at",
+                "download_url",
+                "expires_at",
+                "height",
+                "image_id",
+                "kind",
+                "mime_type",
+                "output_file",
+                "parent_ids",
+                "path",
+                "size_bytes",
+                "uri",
+                "width"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "inputs": {
+            "items": {
+              "properties": {
+                "image_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "imported": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "model": {
+            "properties": {
+              "fallback_from": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model_id": {
+                "type": "string"
+              },
+              "requested_tier": {
+                "type": "string"
+              },
+              "tier": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier",
+              "model_id",
+              "requested_tier",
+              "fallback_from"
+            ],
+            "type": "object"
+          },
+          "request": {
+            "properties": {
+              "aspect_ratio": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "grounding": {
+                "type": "boolean"
+              },
+              "n_requested": {
+                "type": "integer"
+              },
+              "n_returned": {
+                "type": "integer"
+              },
+              "resolution": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "thinking_level": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "images",
+          "model",
+          "request",
+          "cost",
+          "inputs",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "title": "Edit an image"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Generate images"
+      },
+      "description": "Generate new images from a text prompt, optionally guided by up to 3 reference images. Each reference is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id. Use edit_image to change an existing image. Every result image gets an image_id handle that later calls accept as a source; handles stay valid until the image is deleted or the retention period set by NANOBANANA_RETENTION_DAYS ends (no expiry by default).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "approved_cost_usd": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Spend (USD) the user already approved for this call; only needed when the client cannot show a confirmation. Accepted but not enforced yet."
+          },
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "enum": [
+                  "1:1",
+                  "2:3",
+                  "3:2",
+                  "3:4",
+                  "4:3",
+                  "4:5",
+                  "5:4",
+                  "9:16",
+                  "16:9",
+                  "21:9",
+                  "4:1",
+                  "1:4",
+                  "8:1",
+                  "1:8"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Aspect ratio. 4:1, 1:4, 8:1 and 1:8 need a tier that supports extreme ratios (nb2)."
+          },
+          "enable_grounding": {
+            "default": false,
+            "description": "Use Google Search grounding for factual accuracy (tiers with grounding: nb2, pro). Off by default.",
+            "type": "boolean"
+          },
+          "model_tier": {
             "default": "auto",
-            "description": "Model tier: 'nb2' (4K at Flash speed, the default), 'pro' (complex compositions and heavy text rendering, 4K, about twice the price of nb2), 'flash' (legacy, 1024px), or any other tier configured in the model registry. 'auto' always means the configured default tier; it never upgrades to Pro on its own. See list_models for the model IDs, capabilities and prices behind each tier."
+            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
+            "enum": [
+              "nb2",
+              "pro",
+              "flash",
+              "auto"
+            ],
+            "type": "string",
+            "x-mcp-header": "Model"
           },
           "n": {
             "default": 1,
-            "description": "Requested image count (model may return fewer).",
+            "description": "Number of images (the model may return fewer).",
             "maximum": 4,
             "minimum": 1,
             "type": "integer"
@@ -139,7 +474,7 @@
               }
             ],
             "default": null,
-            "description": "Things to avoid (style, objects, text)."
+            "description": "Things to avoid."
           },
           "output_path": {
             "anyOf": [
@@ -151,54 +486,50 @@
               }
             ],
             "default": null,
-            "description": "Output path for generated image(s). If a file path with extension (e.g., '/path/image.png'), saves directly to that path. If a directory path (e.g., '/path/to/dir/'), uses default filename in that directory. Any other path is rejected: a file path must end with .png, .jpg, .jpeg, .webp or .gif, and a new directory must end with '/'. If None, uses IMAGE_OUTPUT_DIR environment variable or ~/nanobanana-images."
+            "description": "Also save a copy at this local file or directory (ending with '/'). The file name must end with .png, .jpg, .jpeg, .webp or .gif; existing files are never overwritten (a numbered name is used); must be inside the allowed directories."
+          },
+          "preview": {
+            "default": "thumbnail",
+            "description": "What to inline per image: 'thumbnail' (512px JPEG), 'full' (the original; falls back to thumbnails above the size limit) or 'none'.",
+            "enum": [
+              "thumbnail",
+              "full",
+              "none"
+            ],
+            "type": "string"
           },
           "prompt": {
-            "description": "Clear, detailed image prompt. Include subject, composition, action, location, style, and any text to render. Use the aspect_ratio parameter to pin a specific canvas shape when needed.",
+            "description": "What the image should show: subject, composition, style, lighting, and any text to render.",
             "maxLength": 8192,
             "minLength": 1,
             "type": "string"
           },
+          "reference_images": {
+            "default": [],
+            "description": "Reference images (0-3). Each is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 3,
+            "type": "array"
+          },
           "resolution": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
+            "default": "1k",
+            "description": "Output resolution. 'flash' supports only '1k'.",
+            "enum": [
+              "1k",
+              "2k",
+              "4k"
             ],
-            "default": "high",
-            "description": "Output resolution: 'high', '4k', '2k', '1k'. 4K and 2K available with 'nb2' and 'pro' models. Default: 'high'."
-          },
-          "return_full_image": {
-            "anyOf": [
-              {
-                "type": "boolean"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "Return full-resolution images in MCP response instead of thumbnails. Warning: full images can be large (3-7MB each for 4K). Default: uses RETURN_FULL_IMAGE env var, or false if not set."
-          },
-          "system_instruction": {
-            "anyOf": [
-              {
-                "maxLength": 512,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "Optional system tone/style guidance."
+            "type": "string"
           },
           "thinking_level": {
             "anyOf": [
               {
+                "enum": [
+                  "low",
+                  "high"
+                ],
                 "type": "string"
               },
               {
@@ -206,7 +537,7 @@
               }
             ],
             "default": null,
-            "description": "Reasoning depth hint: 'low' (faster), 'high' (better quality). Applied to the 'nb2' model; it does not change the tier. Default: None (auto)."
+            "description": "Reasoning depth for tiers that support it (nb2)."
           }
         },
         "required": [
@@ -215,7 +546,224 @@
         "type": "object"
       },
       "name": "generate_image",
-      "title": "Generate or edit images (Multi-Model: Flash & Pro)"
+      "outputSchema": {
+        "properties": {
+          "cost": {
+            "properties": {
+              "budget_remaining_usd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "confirmed": {
+                "type": "boolean"
+              },
+              "estimated_usd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "images": {
+            "items": {
+              "properties": {
+                "created_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "download_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expires_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "height": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "image_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "generated",
+                    "edited",
+                    "imported"
+                  ],
+                  "type": "string"
+                },
+                "mime_type": {
+                  "type": "string"
+                },
+                "output_file": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "parent_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "size_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "width": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "created_at",
+                "download_url",
+                "expires_at",
+                "height",
+                "image_id",
+                "kind",
+                "mime_type",
+                "output_file",
+                "parent_ids",
+                "path",
+                "size_bytes",
+                "uri",
+                "width"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "inputs": {
+            "items": {
+              "properties": {
+                "image_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "imported": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "model": {
+            "properties": {
+              "fallback_from": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model_id": {
+                "type": "string"
+              },
+              "requested_tier": {
+                "type": "string"
+              },
+              "tier": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier",
+              "model_id",
+              "requested_tier",
+              "fallback_from"
+            ],
+            "type": "object"
+          },
+          "request": {
+            "properties": {
+              "aspect_ratio": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "grounding": {
+                "type": "boolean"
+              },
+              "n_requested": {
+                "type": "integer"
+              },
+              "n_returned": {
+                "type": "integer"
+              },
+              "resolution": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "thinking_level": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "images",
+          "model",
+          "request",
+          "cost",
+          "inputs",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "title": "Generate images"
     },
     {
       "_meta": {

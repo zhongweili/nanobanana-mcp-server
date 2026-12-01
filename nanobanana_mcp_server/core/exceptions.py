@@ -19,6 +19,24 @@ class ValidationError(NanoBananaError):
     pass
 
 
+class ToolCallError(NanoBananaError):
+    """A tool execution error the caller can act on (design 3.8): ``isError: true``."""
+
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        retryable: bool = False,
+        details: dict[str, object] | None = None,
+    ) -> None:
+        super().__init__(message)
+        self.code = code
+        self.message = message
+        self.retryable = retryable
+        self.details = dict(details or {})
+
+
 class GeminiAPIError(NanoBananaError):
     """Raised when Gemini API calls fail."""
 

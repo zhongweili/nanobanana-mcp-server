@@ -8,7 +8,7 @@ from typing import Any
 
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
-from mcp.types import ImageContent, TextContent
+from mcp.types import ImageContent, ResourceLink, TextContent
 from PIL import Image as PILImage
 import pytest
 
@@ -34,48 +34,64 @@ async def test_generate_image_call_in_each_era(
         )
 
     assert result.is_error is False
-    text, image = result.content
+    text, link, image = result.content
     assert isinstance(text, TextContent)
-    assert "Generated 1 image(s)" in text.text
+    assert text.text.startswith("Generated 1 image with tier nb2")
+    assert isinstance(link, ResourceLink)
     assert isinstance(image, ImageContent)
     # The inline block is the real engine's preview: a JPEG thumbnail of the PNG
     # Gemini returned (the 0.5 fake skipped thumbnailing and echoed the PNG).
     assert image.mime_type == "image/jpeg"
     with PILImage.open(io.BytesIO(base64.b64decode(image.data))) as im:
-        assert (im.format, im.size) == ("JPEG", (8, 8))
+        assert (im.format, im.size) == ("JPEG", (8, 8))  # 512px long edge at most
     image_id = (result.structured_content or {})["images"][0]["image_id"]
     async with Client(app_server, mode=mode) as client:
         original = await client.read_resource_mcp(f"nanobanana://images/{image_id}")
     assert base64.b64decode(original.contents[0].blob) == PNG_BYTES
 
     structured: dict[str, Any] = result.structured_content or {}
-    assert structured["model_tier"] == "nb2"
-    assert structured["returned"] == 1
+    assert structured["model"]["tier"] == "nb2"
+    assert structured["request"]["n_returned"] == 1
     image_id = structured["images"][0]["image_id"]
     assert image_id.startswith("img_") and len(image_id) == 30
     assert structured["images"][0]["uri"] == f"nanobanana://images/{image_id}"
-    assert "deprecations" not in structured  # nothing deprecated was used
+    assert str(link.uri) == structured["images"][0]["uri"]
     assert len(fake_backend.calls) == 1
     assert fake_backend.calls[0]["prompt"] == "a red cube"
 
 
 @pytest.mark.parametrize("mode", ERAS)
-async def test_deprecated_parameters_are_reported_in_each_era(
+async def test_generate_then_edit_by_handle_in_each_era(
     app_server: FastMCP, fake_backend: FakeImageService, mode: str
 ) -> None:
+    # Design T6 completion: each protocol era generates, then edits by image_id.
     async with Client(app_server, mode=mode) as client:
-        result = await client.call_tool(
-            "generate_image",
-            {"prompt": "a red cube", "mode": "generate", "system_instruction": "moody"},
+        generated = await client.call_tool("generate_image", {"prompt": "a red cube"})
+        image_id = generated.structured_content["images"][0]["image_id"]
+        edited = await client.call_tool(
+            "edit_image", {"image": image_id, "instruction": "make it blue", "preview": "none"}
         )
+    assert edited.is_error is False
+    new = edited.structured_content["images"][0]
+    assert new["kind"] == "edited" and new["parent_ids"] == [image_id]
+    assert new["image_id"] != image_id
+    assert [type(b) for b in edited.content] == [TextContent, ResourceLink]
+    assert [c["instruction"] for c in fake_backend.calls[1:]] == ["make it blue"]
+    assert fake_backend.calls[1]["source"].data == PNG_BYTES
 
-    structured = result.structured_content or {}
-    features = [d["feature"] for d in structured["deprecations"]]
-    assert features == ["mode", "system_instruction"]
-    assert all(d["removed_in"] == "0.6.0" for d in structured["deprecations"])
-    # Behaviour itself is unchanged: the call still generated the image.
-    assert structured["returned"] == 1
-    assert fake_backend.calls[0]["system_instruction"] == "moody"
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_removed_parameters_are_rejected_in_each_era(
+    app_server: FastMCP, fake_backend: FakeImageService, mode: str
+) -> None:
+    # 0.5 reported mode/system_instruction as deprecated; 0.6 removed them (design 3.3).
+    async with Client(app_server, mode=mode) as client:
+        with pytest.raises(ToolError, match="Unexpected keyword argument"):
+            await client.call_tool(
+                "generate_image",
+                {"prompt": "a red cube", "mode": "generate", "system_instruction": "moody"},
+            )
+    assert fake_backend.calls == []
 
 
 # --- protocol negotiation edges ------------------------------------------------
@@ -179,7 +195,7 @@ async def test_invalid_argument_is_rejected_in_each_era(
 async def test_unknown_tool_is_an_error_in_each_era(app_server: FastMCP, mode: str) -> None:
     async with Client(app_server, mode=mode) as client:
         with pytest.raises(ToolError):
-            await client.call_tool("edit_image", {"image": "x"})  # arrives in 0.6, not 0.5
+            await client.call_tool("delete_images", {"image_ids": []})  # arrives in T7
 
 
 @pytest.mark.parametrize("mode", ERAS)

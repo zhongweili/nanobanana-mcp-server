@@ -1,0 +1,372 @@
+"""Shared pieces of ``generate_image`` and ``edit_image`` (design 3.3, 3.4, 3.7, 3.8).
+
+* ``check_combination``: tier capabilities come from the model registry (T5),
+  never from hard-coded tier names; a mismatch is ``unsupported_combination``
+  naming the tiers that do support the value.
+* ``error_result`` / ``error_for``: tool execution errors (``isError: true``)
+  whose text block is ``{"error": {code, message, retryable, details}}``.
+* ``build_result``: text summary, one ``resource_link`` per image, then the
+  ``preview`` image blocks, plus ``structuredContent`` matching ``output_schema``.
+* Descriptions depend on the profile: the remote profile never mentions paths.
+"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Final, Literal
+
+from fastmcp.tools.base import ToolResult
+from mcp.types import ImageContent, ResourceLink, TextContent
+
+from ..core.exceptions import (
+    GeminiCallError,
+    ModelUnavailableError,
+    ToolCallError,
+    ValidationError,
+)
+from ..store import PathEscapeError, make_thumbnail
+
+if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from ..engine import EngineResult
+    from ..models import ModelRegistry, TierSpec
+    from ..services import AppServices
+    from ..sources import ResolvedSource
+
+logger = logging.getLogger(__name__)
+
+AspectRatio = Literal[
+    "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
+    "4:1", "1:4", "8:1", "1:8",
+]
+Resolution = Literal["1k", "2k", "4k"]
+ThinkingLevel = Literal["low", "high"]
+Preview = Literal["thumbnail", "full", "none"]
+
+EXTREME_ASPECT_RATIOS: Final = ("4:1", "1:4", "8:1", "1:8")
+_RES_RANK: Final = {"1k": 1, "2k": 2, "4k": 3}
+FULL_PREVIEW_LIMIT: Final = {"local": 8 * 1024 * 1024, "remote": 2 * 1024 * 1024}
+
+
+# --- descriptions (profile dependent) --------------------------------------------------
+
+
+def source_help(local: bool) -> str:
+    if local:
+        return (
+            "an image_id handle (img_…) from an earlier result, an absolute or ~ file "
+            "path inside the allowed directories, or an https:// URL when the server "
+            "enables them. Files and URLs are imported on first use and get an image_id"
+        )
+    return (
+        "an image_id handle (img_…) from an earlier result, or an https:// URL when "
+        "the server enables them. URLs are imported on first use and get an image_id"
+    )
+
+
+RETENTION_NOTE: Final = (
+    "Every result image gets an image_id handle that later calls accept as a source; "
+    "handles stay valid until the image is deleted or the retention period set by "
+    "NANOBANANA_RETENTION_DAYS ends (no expiry by default)."
+)
+
+TIER_HELP: Final = (
+    "Model tier. 'auto' is the configured default tier and never upgrades on its own. "
+    "Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, "
+    "grounding); an unsupported combination is an error naming the tiers that support "
+    "it. See list_models for model IDs, capabilities and prices."
+)
+PREVIEW_HELP: Final = (
+    "What to inline per image: 'thumbnail' (512px JPEG), 'full' (the original; falls "
+    "back to thumbnails above the size limit) or 'none'."
+)
+COST_HELP: Final = (
+    "Spend (USD) the user already approved for this call; only needed when the client "
+    "cannot show a confirmation. Accepted but not enforced yet."
+)
+OUTPUT_HELP: Final = (
+    "Also save a copy at this local file or directory (ending with '/'). The file name "
+    "must end with .png, .jpg, .jpeg, .webp or .gif; existing files are never "
+    "overwritten (a numbered name is used); must be inside the allowed directories."
+)
+
+
+# --- capability checks -------------------------------------------------------------------
+
+
+def _unsupported(spec: TierSpec, parameter: str, value: Any, tiers: list[str]) -> ToolCallError:
+    where = f"Supported by: {', '.join(tiers)}." if tiers else "No configured tier supports it."
+    return ToolCallError(
+        "unsupported_combination",
+        f"Tier '{spec.name}' does not support {parameter}={value!r}. {where}",
+        details={"tier": spec.name, "parameter": parameter, "value": value,
+                 "supported_tiers": tiers},
+    )
+
+
+def check_combination(
+    registry: ModelRegistry,
+    tier: str,
+    *,
+    resolution: str | None = None,
+    aspect_ratio: str | None = None,
+    thinking_level: str | None = None,
+    grounding: bool = False,
+) -> TierSpec:
+    """The tier's spec, or ``unsupported_combination`` for the first unsupported value."""
+    spec = registry.get(tier)
+    specs = list(registry.tiers.values())
+    if resolution and _RES_RANK[resolution] > _RES_RANK[spec.max_resolution]:
+        raise _unsupported(spec, "resolution", resolution, [
+            t.name for t in specs if _RES_RANK[t.max_resolution] >= _RES_RANK[resolution]])
+    checks = (
+        ("aspect_ratio", aspect_ratio if aspect_ratio in EXTREME_ASPECT_RATIOS else None,
+         "extreme_aspect"),
+        ("thinking_level", thinking_level, "thinking"),
+        ("enable_grounding", True if grounding else None, "grounding"),
+    )
+    for parameter, value, key in checks:
+        if value is not None and not spec.supports.get(key, False):
+            raise _unsupported(spec, parameter, value,
+                               [t.name for t in specs if t.supports.get(key, False)])
+    return spec
+
+
+# --- errors --------------------------------------------------------------------------------
+
+
+def error_result(code: str, message: str, *, retryable: bool = False,
+                 details: dict[str, Any] | None = None) -> ToolResult:
+    payload = {"error": {"code": code, "message": message, "retryable": retryable,
+                         "details": details or {}}}
+    text = json.dumps(payload, ensure_ascii=False, default=str)
+    return ToolResult(content=[TextContent(type="text", text=text)], is_error=True)
+
+
+def error_for(exc: BaseException) -> ToolResult | None:
+    """The design 3.8 error result for ``exc``; None for unexpected errors (re-raised)."""
+    if isinstance(exc, ToolCallError):
+        return error_result(exc.code, exc.message, retryable=exc.retryable, details=exc.details)
+    if isinstance(exc, ModelUnavailableError):
+        return error_result(exc.code, str(exc), details=exc.details)
+    if isinstance(exc, GeminiCallError):
+        details: dict[str, Any] = {}
+        for attr in ("status", "reason", "finish_reason"):
+            if getattr(exc, attr, None) is not None:
+                details[attr] = getattr(exc, attr)
+        return error_result(exc.code, str(exc), retryable=exc.retryable, details=details)
+    if isinstance(exc, ValidationError):
+        return error_result("invalid_argument", str(exc))
+    return None
+
+
+def error_code(exc: BaseException) -> str:
+    return getattr(exc, "code", None) or type(exc).__name__
+
+
+# --- output schema -----------------------------------------------------------------------------
+
+
+def _nullable(kind: str) -> dict[str, Any]:
+    return {"type": [kind, "null"]}
+
+
+def output_schema(local: bool) -> dict[str, Any]:
+    """``structuredContent`` of both tools (design 3.7); ``path`` only in the local profile."""
+    image: dict[str, Any] = {
+        "image_id": _nullable("string"),
+        "uri": _nullable("string"),
+        "mime_type": {"type": "string"},
+        "width": _nullable("integer"),
+        "height": _nullable("integer"),
+        "size_bytes": _nullable("integer"),
+        "kind": {"type": "string", "enum": ["generated", "edited", "imported"]},
+        "parent_ids": {"type": "array", "items": {"type": "string"}},
+        "created_at": _nullable("string"),
+        "expires_at": _nullable("string"),
+        "download_url": _nullable("string"),
+    }
+    if local:
+        image["path"] = _nullable("string")
+        image["output_file"] = _nullable("string")
+    obj = {"type": "object"}
+    return {
+        "type": "object",
+        "properties": {
+            "images": {"type": "array",
+                       "items": {**obj, "properties": image, "required": sorted(image)}},
+            "model": {**obj, "properties": {
+                "tier": {"type": "string"}, "model_id": {"type": "string"},
+                "requested_tier": {"type": "string"}, "fallback_from": _nullable("string"),
+            }, "required": ["tier", "model_id", "requested_tier", "fallback_from"]},
+            "request": {**obj, "properties": {
+                "n_requested": {"type": "integer"}, "n_returned": {"type": "integer"},
+                "resolution": _nullable("string"), "aspect_ratio": _nullable("string"),
+                "thinking_level": _nullable("string"), "grounding": {"type": "boolean"},
+            }},
+            "cost": {**obj, "properties": {
+                "estimated_usd": _nullable("number"), "confirmed": {"type": "boolean"},
+                "budget_remaining_usd": _nullable("number"),
+            }},
+            "inputs": {"type": "array", "items": {**obj, "properties": {
+                "source": {"type": "string"}, "image_id": _nullable("string"),
+                "imported": {"type": "boolean"},
+            }}},
+            "warnings": {"type": "array", "items": {"type": "string"}},
+        },
+        "required": ["images", "model", "request", "cost", "inputs", "warnings"],
+    }
+
+
+# --- result ------------------------------------------------------------------------------------
+
+
+def _image_object(services: AppServices, meta: dict[str, Any], local: bool) -> dict[str, Any]:
+    store = services.store
+    image_id = meta.get("image_id")
+    rec = store.get(image_id) if store is not None and image_id else None
+    obj: dict[str, Any] | None = None
+    if rec is not None and store is not None:
+        try:
+            obj = store.image_object(rec)
+        except PathEscapeError:
+            obj = None
+    if obj is None:
+        obj = {
+            "image_id": image_id, "uri": meta.get("uri"),
+            "mime_type": meta.get("mime_type") or meta.get("result_mime_type") or "image/png",
+            "width": meta.get("width"), "height": meta.get("height"),
+            "size_bytes": meta.get("size_bytes"),
+            "kind": "edited" if meta.get("type") == "edit" else "generated",
+            "parent_ids": list(meta.get("parent_ids") or []),
+            "created_at": None, "expires_at": None,
+            "path": meta.get("full_path"), "download_url": None,
+        }
+    if local:
+        obj["output_file"] = meta.get("full_path") if meta.get("output_path_used") else None
+    else:
+        obj.pop("path", None)
+    return obj
+
+
+def _original_bytes(services: AppServices, meta: dict[str, Any]) -> tuple[bytes, str] | None:
+    store, image_id = services.store, meta.get("image_id")
+    if store is not None and image_id:
+        found = store.read_image(image_id)
+        if found is not None:
+            return found
+    path = meta.get("full_path")
+    try:
+        return Path(path).read_bytes(), meta.get("mime_type") or "image/png"
+    except (OSError, TypeError):
+        return None
+
+
+def _thumbnail(services: AppServices, meta: dict[str, Any]) -> bytes | None:
+    store, image_id = services.store, meta.get("image_id")
+    if store is not None and image_id:
+        thumb = store.read_thumbnail(image_id)
+        if thumb is not None:
+            return thumb
+    original = _original_bytes(services, meta)
+    if original is None:
+        return None
+    try:
+        return make_thumbnail(original[0])
+    except Exception as e:
+        logger.warning(f"Cannot make a thumbnail: {e}")
+        return None
+
+
+def _preview_blocks(services: AppServices, metas: list[dict[str, Any]], preview: str,
+                    local: bool, warnings: list[str]) -> list[ImageContent]:
+    if preview == "none":
+        return []
+    if preview == "full":
+        limit = services.server_config.full_preview_max_bytes or FULL_PREVIEW_LIMIT[
+            "local" if local else "remote"]
+        originals = [_original_bytes(services, m) for m in metas]
+        total = sum(len(o[0]) for o in originals if o)
+        if total <= limit and all(originals):
+            return [ImageContent(type="image", data=base64.b64encode(data).decode(),
+                                 mimeType=mime) for data, mime in originals if data]
+        warnings.append(
+            f"preview='full' would inline {total} bytes (limit {limit}); "
+            "thumbnails were inlined instead. Read the originals from the resource links."
+        )
+    blocks = []
+    for meta in metas:
+        thumb = _thumbnail(services, meta)
+        if thumb is not None:
+            blocks.append(ImageContent(type="image", data=base64.b64encode(thumb).decode(),
+                                       mimeType="image/jpeg"))
+    return blocks
+
+
+def estimate_cost(spec: TierSpec, resolution: str | None, images: int) -> float | None:
+    price = spec.price_usd.get(resolution or "1k")
+    return None if price is None else round(price * images, 4)
+
+
+def build_result(
+    services: AppServices,
+    result: EngineResult,
+    *,
+    verb: str,
+    spec: TierSpec,
+    requested_tier: str,
+    request: dict[str, Any],
+    preview: str,
+    inputs: Sequence[ResolvedSource],
+    local: bool,
+) -> ToolResult:
+    """Blocking (reads files): run it in a thread."""
+    metas = result.metadata
+    warnings = list(result.warnings)
+    if result.errors:
+        first = result.errors[0]
+        warnings.append(
+            f"{len(result.errors)} of {result.requested} request(s) failed "
+            f"({error_code(first)}: {first})."
+        )
+    images = [_image_object(services, m, local) for m in metas]
+    previews = _preview_blocks(services, metas, preview, local, warnings)
+
+    noun = "image" if len(images) == 1 else "images"
+    lines = [f"{verb} {len(images)} {noun} with tier {result.tier} ({result.model_id})."]
+    for obj in images:
+        size = f"{obj.get('width')}x{obj.get('height')}"
+        line = f"{obj.get('image_id') or '(no handle)'} {size}"
+        if local and obj.get("path"):
+            line += f" {obj['path']}"
+        if local and obj.get("output_file"):
+            line += f" (copy: {obj['output_file']})"
+        lines.append(line)
+    for src in inputs:
+        if src.imported:
+            lines.append(f"Imported {src.source} as {src.image_id}.")
+    lines.extend(f"Warning: {w}" for w in warnings)
+
+    content: list[Any] = [TextContent(type="text", text="\n".join(lines))]
+    for obj in images:
+        if obj.get("uri"):
+            content.append(ResourceLink(type="resource_link", uri=obj["uri"],
+                                        name=obj["image_id"], mimeType=obj["mime_type"],
+                                        size=obj.get("size_bytes")))
+    content.extend(previews)
+
+    structured = {
+        "images": images,
+        "model": {"tier": result.tier, "model_id": result.model_id,
+                  "requested_tier": requested_tier, "fallback_from": result.fallback_from},
+        "request": {**request, "n_returned": len(images)},
+        "cost": {"estimated_usd": estimate_cost(spec, request.get("resolution"), len(images)),
+                 "confirmed": False, "budget_remaining_usd": None},
+        "inputs": [src.as_dict() for src in inputs],
+        "warnings": warnings,
+    }
+    return ToolResult(content=content, structured_content=structured)

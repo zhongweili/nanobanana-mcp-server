@@ -109,6 +109,7 @@ class NanoBananaMCP:
         FastMCP lists tools in registration order, and MCP 2026-07-28 asks for a
         deterministic tools/list, so the order is fixed here by name.
         """
+        from ..tools.edit_image import register_edit_image_tool
         from ..tools.generate_image import register_generate_image_tool
         from ..tools.list_models import register_list_models_tool
         from ..tools.maintenance import register_maintenance_tool
@@ -116,8 +117,14 @@ class NanoBananaMCP:
         from ..tools.upload_file import register_upload_file_tool
 
         tiers = self.registry.tier_names()
+        # The profile fixes the schema (design 3.5/6.6): output_path and file paths
+        # exist only in the local profile; the preview default follows NANOBANANA_PREVIEW.
+        surface = {"profile": self.config.profile, "preview_default": self.config.preview_default}
         registrations: dict[str, Callable[[FastMCP], None]] = {
-            "generate_image": lambda server: register_generate_image_tool(server, tiers),
+            "edit_image": lambda server: register_edit_image_tool(server, tiers, **surface),
+            "generate_image": lambda server: register_generate_image_tool(
+                server, tiers, **surface
+            ),
             "list_models": register_list_models_tool,
             "maintenance": register_maintenance_tool,
             "show_output_stats": register_output_stats_tool,

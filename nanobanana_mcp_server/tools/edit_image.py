@@ -1,0 +1,191 @@
+"""``edit_image`` (design 3.4): change one existing image by instruction; always a new image.
+
+The source image is never modified (``destructiveHint`` false); every result is a
+new ``image_id`` whose ``parent_ids`` are the source and reference handles. The
+schema depends on the profile exactly like ``generate_image``.
+"""
+
+import asyncio
+from collections.abc import Sequence
+import logging
+from typing import TYPE_CHECKING, Annotated, Any
+
+from fastmcp import Context, FastMCP
+from fastmcp.tools.base import ToolResult
+from pydantic import Field
+
+from ..core.exceptions import ToolCallError
+from ..services import services_from
+from ..sources import LOCAL, SourceResolver
+from ..utils.validation_utils import validate_output_path
+from .generate_image import _tier_literal, tier_field
+from .image_common import (
+    COST_HELP,
+    OUTPUT_HELP,
+    PREVIEW_HELP,
+    RETENTION_NOTE,
+    AspectRatio,
+    Preview,
+    Resolution,
+    ThinkingLevel,
+    build_result,
+    check_combination,
+    error_code,
+    error_for,
+    output_schema,
+    source_help,
+)
+
+if TYPE_CHECKING:
+    TierName = str
+
+logger = logging.getLogger(__name__)
+
+ANNOTATIONS = {
+    "title": "Edit an image",
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": True,
+}
+
+
+def describe(local: bool) -> str:
+    return (
+        "Change an existing image by instruction and return new image(s); the original "
+        f"is never modified. The image to edit is {source_help(local)}. Up to 2 extra "
+        f"reference images (style, objects to add) are accepted the same way. {RETENTION_NOTE}"
+    )
+
+
+async def run_edit(
+    ctx: Any,
+    *,
+    local: bool,
+    image: str,
+    instruction: str,
+    reference_images: list[str],
+    n: int,
+    model_tier: str,
+    resolution: str | None,
+    aspect_ratio: str | None,
+    thinking_level: str | None,
+    preview: str,
+    approved_cost_usd: float | None,
+    output_path: str | None = None,
+) -> ToolResult:
+    services = services_from(ctx)
+    try:
+        registry = services.model_registry()
+        tier = registry.resolve_tier(model_tier)
+        spec = check_combination(registry, tier, resolution=resolution,
+                                 aspect_ratio=aspect_ratio, thinking_level=thinking_level)
+        policy = services.source_policy()
+        if output_path is not None:
+            if not local:
+                raise ToolCallError("source_not_allowed", "This server does not write files.")
+            policy.check_output_path(output_path)
+            validate_output_path(output_path)
+        resolver = SourceResolver(services.store, policy)
+        source = await asyncio.to_thread(resolver.resolve, image, "image")
+        refs = await asyncio.to_thread(resolver.resolve_all, reference_images, "reference_images")
+        parent_ids = [r.image_id for r in (source, *refs) if r.image_id]
+        request = {"n_requested": n, "resolution": resolution, "aspect_ratio": aspect_ratio,
+                   "thinking_level": thinking_level, "grounding": False}
+        handle_params = {"tool": "edit_image", "requested_tier": model_tier, "model_tier": tier,
+                         "model_id": None, **request, "source_id": source.image_id,
+                         "reference_ids": [r.image_id for r in refs],
+                         "approved_cost_usd": approved_cost_usd}
+        result = await services.engine.edit(
+            tier=tier, instruction=instruction, source=source.input_image(), n=n,
+            thinking_level=thinking_level, output_path=output_path,
+            handle_params=handle_params, references=[r.input_image() for r in refs],
+            resolution=resolution, aspect_ratio=aspect_ratio, parent_ids=parent_ids,
+        )
+        return await asyncio.to_thread(
+            build_result, services, result, verb="Edited", spec=spec,
+            requested_tier=model_tier, request=request, preview=preview,
+            inputs=[source, *refs], local=local,
+        )
+    except Exception as e:
+        err = error_for(e)
+        if err is None:
+            raise
+        logger.info(f"edit_image failed: {error_code(e)}")
+        return err
+
+
+def register_edit_image_tool(
+    server: FastMCP,
+    tiers: Sequence[str] | None = None,
+    *,
+    profile: str = LOCAL,
+    preview_default: Preview = "thumbnail",
+) -> None:
+    """Register ``edit_image`` for ``profile``; ``model_tier``'s enum comes from ``tiers``."""
+    if not TYPE_CHECKING:
+        TierName = _tier_literal(tiers)  # noqa: N806
+    local = profile == LOCAL
+    decorator = server.tool(description=describe(local), annotations=ANNOTATIONS,
+                            output_schema=output_schema(local))
+    image_field = Field(description=f"The image to edit: {source_help(local)}.", min_length=1)
+    instr_field = Field(description="What to change, e.g. 'make the sky stormy'.",
+                        min_length=1, max_length=8192)
+    ref_field = Field(description=f"Extra reference images (0-2). Each is {source_help(local)}.",
+                      max_length=2)
+    n_field = Field(description="Number of variants (the model may return fewer).", ge=1, le=4)
+    res_field = Field(description="Output resolution; empty lets the model follow the "
+                      "source image. 'flash' supports only '1k'.")
+    ar_field = Field(description="Aspect ratio; empty keeps the model's choice. 4:1, 1:4, "
+                     "8:1 and 1:8 need a tier that supports extreme ratios (nb2).")
+    think_field = Field(description="Reasoning depth for tiers that support it (nb2).")
+    cost_field = Field(description=COST_HELP, ge=0)
+
+    if local:
+
+        @decorator
+        async def edit_image(
+            image: Annotated[str, image_field],
+            instruction: Annotated[str, instr_field],
+            reference_images: Annotated[list[str], ref_field] = [],  # noqa: B006
+            n: Annotated[int, n_field] = 1,
+            model_tier: Annotated[TierName, tier_field()] = "auto",
+            resolution: Annotated[Resolution | None, res_field] = None,
+            aspect_ratio: Annotated[AspectRatio | None, ar_field] = None,
+            thinking_level: Annotated[ThinkingLevel | None, think_field] = None,
+            preview: Annotated[Preview, Field(description=PREVIEW_HELP)] = preview_default,
+            approved_cost_usd: Annotated[float | None, cost_field] = None,
+            output_path: Annotated[str | None, Field(description=OUTPUT_HELP)] = None,
+            _ctx: Context | None = None,
+        ) -> ToolResult:
+            return await run_edit(
+                _ctx, local=True, image=image, instruction=instruction,
+                reference_images=list(reference_images), n=n, model_tier=model_tier,
+                resolution=resolution, aspect_ratio=aspect_ratio,
+                thinking_level=thinking_level, preview=preview,
+                approved_cost_usd=approved_cost_usd, output_path=output_path,
+            )
+
+    else:
+
+        @decorator
+        async def edit_image(
+            image: Annotated[str, image_field],
+            instruction: Annotated[str, instr_field],
+            reference_images: Annotated[list[str], ref_field] = [],  # noqa: B006
+            n: Annotated[int, n_field] = 1,
+            model_tier: Annotated[TierName, tier_field()] = "auto",
+            resolution: Annotated[Resolution | None, res_field] = None,
+            aspect_ratio: Annotated[AspectRatio | None, ar_field] = None,
+            thinking_level: Annotated[ThinkingLevel | None, think_field] = None,
+            preview: Annotated[Preview, Field(description=PREVIEW_HELP)] = preview_default,
+            approved_cost_usd: Annotated[float | None, cost_field] = None,
+            _ctx: Context | None = None,
+        ) -> ToolResult:
+            return await run_edit(
+                _ctx, local=False, image=image, instruction=instruction,
+                reference_images=list(reference_images), n=n, model_tier=model_tier,
+                resolution=resolution, aspect_ratio=aspect_ratio,
+                thinking_level=thinking_level, preview=preview,
+                approved_cost_usd=approved_cost_usd,
+            )

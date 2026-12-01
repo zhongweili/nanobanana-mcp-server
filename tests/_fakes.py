@@ -247,3 +247,37 @@ def fake_registry_services(
         store=store,
         registry=registry,
     )
+
+
+# --- 0.6 tool surface (design 3.3-3.8) ----------------------------------------------------
+
+
+def tool_app(
+    tmp_path: Path,
+    *,
+    store: ImageStore | None = None,
+    models: FakeModels | dict[ModelTier, FakeModels] | None = None,
+    profile: str = "local",
+    **config: Any,
+) -> tuple[Any, AppServices]:
+    """The production server (``NanoBananaMCP``) for ``profile`` on fake Gemini models.
+
+    Sources and ``output_path`` are limited to ``tmp_path`` (never the real home).
+    Extra keyword arguments set ``ServerConfig`` fields.
+    """
+    from nanobanana_mcp_server.core.server import NanoBananaMCP
+
+    services = fake_services(tmp_path, store=store, models=models)
+    cfg = services.server_config
+    cfg.profile = profile
+    cfg.allowed_dirs = (str(tmp_path),)
+    for key, value in config.items():
+        setattr(cfg, key, value)
+    app = NanoBananaMCP(cfg, services)
+    return app.server, services
+
+
+def api_error_for_tests(code: int, status: str = "ERR") -> genai_errors.APIError:
+    """A google-genai API error with HTTP ``code`` (5xx is ServerError, else ClientError)."""
+    cls = genai_errors.ServerError if code >= 500 else genai_errors.ClientError
+    return cls(code, {"error": {"code": code, "message": f"boom {code}", "status": status}})

@@ -107,7 +107,7 @@ class TestReturnFullImageToolParameter:
     """Test return_full_image parameter in generate_image tool schema."""
 
     def test_parameter_exists_in_schema(self):
-        """Verify return_full_image exists in tool JSON schema properties."""
+        """0.6: return_full_image became preview='full' (design 3.3)."""
         from fastmcp import FastMCP
 
         from nanobanana_mcp_server.tools.generate_image import register_generate_image_tool
@@ -119,10 +119,11 @@ class TestReturnFullImageToolParameter:
         assert len(tools) > 0
         tool = tools[0]
         properties = tool.parameters.get("properties", {})
-        assert "return_full_image" in properties
+        assert "return_full_image" not in properties
+        assert properties["preview"]["enum"] == ["thumbnail", "full", "none"]
 
     def test_parameter_not_required(self):
-        """Verify return_full_image is not in required params (defaults to None)."""
+        """preview is optional; RETURN_FULL_IMAGE=true makes its default 'full'."""
         from fastmcp import FastMCP
 
         from nanobanana_mcp_server.tools.generate_image import register_generate_image_tool
@@ -134,7 +135,10 @@ class TestReturnFullImageToolParameter:
         assert len(tools) > 0
         tool = tools[0]
         required = tool.parameters.get("required", [])
-        assert "return_full_image" not in required
+        assert "preview" not in required
+        server = FastMCP("test")
+        register_generate_image_tool(server, preview_default="full")
+        assert registered_tools(server)[0].parameters["properties"]["preview"]["default"] == "full"
 
 
 class TestReturnFullImagePriority:

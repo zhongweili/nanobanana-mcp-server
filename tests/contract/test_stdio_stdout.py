@@ -180,7 +180,8 @@ def test_discover_reports_modern_version_and_package_version(
 def test_modern_call_without_handshake_succeeds(modern_transcript: Transcript) -> None:
     tools = [t["name"] for t in modern_transcript.responses[2]["result"]["tools"]]
     assert tools == [
-        "generate_image", "list_models", "maintenance", "show_output_stats", "upload_file"
+        "edit_image", "generate_image", "list_models", "maintenance", "show_output_stats",
+        "upload_file",
     ]
     call = modern_transcript.responses[3]["result"]
     assert call["isError"] is False

@@ -201,6 +201,7 @@ CREATE TABLE IF NOT EXISTS images (
 CREATE INDEX IF NOT EXISTS images_owner_created ON images(owner, created_at DESC);
 CREATE INDEX IF NOT EXISTS images_expires ON images(expires_at);
 CREATE INDEX IF NOT EXISTS images_storage_key ON images(storage_key);
+CREATE INDEX IF NOT EXISTS images_sha256 ON images(sha256);
 
 CREATE TABLE IF NOT EXISTS spend_ledger (
   id INTEGER PRIMARY KEY, ts TEXT NOT NULL, owner TEXT NOT NULL,
@@ -296,6 +297,15 @@ class StateStore:
                 "SELECT * FROM images WHERE image_id = ?", (image_id,)
             ).fetchone()
         return _row_to_record(row) if row else None
+
+    def images_by_sha256(self, sha256: str, owner: str) -> list[ImageRecord]:
+        """Records holding these bytes for ``owner``, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM images WHERE sha256 = ? AND owner = ? ORDER BY created_at DESC",
+                (sha256, owner),
+            ).fetchall()
+        return [_row_to_record(row) for row in rows]
 
     def delete_image(self, image_id: str) -> None:
         with self._lock:
@@ -853,6 +863,14 @@ class ImageStore:
         if rec is None or rec.is_expired(self.clock()):
             return None
         return rec
+
+    def find_by_sha256(self, sha256: str, owner: str = LOCAL_OWNER) -> ImageRecord | None:
+        """A live record whose file still holds these bytes (sources reuse it), or None."""
+        now = self.clock()
+        for rec in self.state.images_by_sha256(sha256, owner):
+            if not rec.is_expired(now) and self.blobs.exists(rec.storage_key):
+                return rec
+        return None
 
     def read_image(self, image_id: str) -> tuple[bytes, str] | None:
         rec = self.get(image_id)

@@ -147,7 +147,7 @@ price_usd = { "1k" = 0.05 }
     server = FastMCP("t")
     register_generate_image_tool(server, reg.tier_names())
     schema = registered_tools(server)[0].parameters["properties"]["model_tier"]
-    assert schema["anyOf"][0]["enum"] == ["nb2", "pro", "flash", "nb3", "auto"]
+    assert schema["enum"] == ["nb2", "pro", "flash", "nb3", "auto"]
 
 
 def test_nanobanana_model_sets_the_default_tier(tmp_path: Path) -> None:
@@ -415,10 +415,10 @@ def test_generate_image_auto_with_pro_words_runs_nb2(tmp_path: Path, store) -> N
     result = run(tool(prompt="professional 4K HD blueprint", model_tier="auto",
                       thinking_level="high", _ctx=ctx_for(services)))
     sc = result.structured_content
-    assert sc["model_tier"] == "nb2" and sc["auto_selected"] is True
-    assert sc["model_id"] == NB2_GA
+    assert sc["model"]["tier"] == "nb2" and sc["model"]["requested_tier"] == "auto"
+    assert sc["model"]["model_id"] == NB2_GA
     assert models.models_called() == [NB2_GA]
-    assert "model_fallback_from" not in sc
+    assert sc["model"]["fallback_from"] is None
 
 
 # --- through the MCP protocol ----------------------------------------------------------------
@@ -435,8 +435,8 @@ async def test_tool_result_reports_the_fallback(tmp_path: Path, store) -> None:
     async with Client(_app_with(services)) as client:
         result = await client.call_tool("generate_image", {"prompt": "x", "model_tier": "nb2"})
     sc = result.structured_content
-    assert sc["model_id"] == NB2_PREVIEW
-    assert sc["model_fallback_from"] == NB2_GA
+    assert sc["model"]["model_id"] == NB2_PREVIEW
+    assert sc["model"]["fallback_from"] == NB2_GA
     assert sc["warnings"] and NB2_GA in sc["warnings"][0]
     assert NB2_GA in result.content[0].text  # the summary carries the warning too
 
@@ -453,6 +453,9 @@ async def test_exhausted_chain_is_a_tool_error_naming_the_ids(tmp_path: Path, st
     assert result.is_error
     text = result.content[0].text
     assert PRO_GA in text and PRO_PREVIEW in text
+    error = json.loads(text)["error"]
+    assert error["code"] == "model_unavailable" and error["retryable"] is False
+    assert error["details"]["tried"] == [PRO_GA, PRO_PREVIEW]
 
 
 @pytest.mark.asyncio

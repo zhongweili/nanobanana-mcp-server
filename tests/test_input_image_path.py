@@ -4,7 +4,6 @@ import pytest
 
 from nanobanana_mcp_server.core.exceptions import ValidationError
 from nanobanana_mcp_server.utils.validation_utils import validate_input_image_path
-from tests._helpers import registered_tools
 
 
 @pytest.mark.unit
@@ -57,39 +56,30 @@ def test_missing_file_and_directory_are_rejected(tmp_path):
 
 @pytest.mark.unit
 def test_generate_image_rejects_non_image_before_reading(tmp_path):
+    # 0.6: the reference goes through sources.py (design 6.5) instead of
+    # input_image_path_1; a non-image is rejected before any Gemini call.
     import asyncio
+    import json
 
-    from fastmcp import FastMCP
+    from fastmcp import Client
 
     from nanobanana_mcp_server.config.settings import ModelTier
-    from nanobanana_mcp_server.tools.generate_image import register_generate_image_tool
-    from tests._fakes import ctx_for, fake_services, models_of
+    from tests._fakes import models_of, tool_app
 
     secret = tmp_path / "id_rsa.txt"
     secret.write_text("secret")
+    disguised = tmp_path / "id_rsa.png"
+    disguised.symlink_to(secret)
+    server, services = tool_app(tmp_path)
 
-    services = fake_services(tmp_path)
-    select_tier = services.selector.select_tier
-    called = []
-
-    def spy(*args, **kwargs):
-        called.append(True)
-        return select_tier(*args, **kwargs)
-
-    services.selector.select_tier = spy
-    server = FastMCP("test")
-    register_generate_image_tool(server)
-    generate_image = registered_tools(server)[0].fn
-
-    with pytest.raises(ValidationError, match="must be an image file"):
-        asyncio.run(
-            generate_image(
-                prompt="edit this",
-                mode="edit",
-                input_image_path_1=str(secret),
-                _ctx=ctx_for(services),
+    async def call(source):
+        async with Client(server) as client:
+            return await client.call_tool(
+                "generate_image", {"prompt": "edit this", "reference_images": [source]},
+                raise_on_error=False,
             )
-        )
 
-    assert called == [True]
+    for source in (str(secret), str(disguised)):
+        result = asyncio.run(call(source))
+        assert json.loads(result.content[0].text)["error"]["code"] == "invalid_argument"
     assert all(models_of(services, tier).calls == [] for tier in ModelTier if tier != ModelTier.AUTO)

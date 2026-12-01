@@ -252,3 +252,19 @@ async def test_list_models_tool_and_resource_over_mcp(tmp_path: Path, store, mod
         assert body["source"] == "cached"
         assert body["discovered_unmapped"] == ["gemini-4-flash-image-preview"]
         assert body["tiers"] == live.structured_content["tiers"]
+
+
+@pytest.mark.asyncio
+async def test_models_resource_is_public_for_an_hour(tmp_path: Path, store) -> None:
+    # R-T-P11-006 P2-1 / design 3.9: the same for every caller, cacheable for 1 hour.
+    services = fake_registry_services(tmp_path, RegistryModels(), store=store)
+    server = NanoBananaMCP(services.server_config, services).server
+    async with Client(server, mode="2026-07-28") as client:
+        result = await client.read_resource_mcp("nanobanana://models")
+    raw = result.model_dump(by_alias=True, exclude_none=True)
+    assert (raw["cacheScope"], raw["ttlMs"]) == ("public", 3_600_000)
+    assert raw["contents"][0]["mimeType"] == "application/json"
+    assert json.loads(raw["contents"][0]["text"])["source"] == "cached"
+    async with Client(server, mode="legacy") as client:
+        legacy = await client.read_resource_mcp("nanobanana://models")
+    assert legacy.model_dump(by_alias=True, exclude_none=True).get("ttlMs", 0) == 0

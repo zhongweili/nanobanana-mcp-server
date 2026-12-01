@@ -30,6 +30,7 @@ from ..config.settings import (
 from ..core.progress_tracker import ProgressTracker
 from ..engine import ImageEngine
 from ..models import ModelRegistry, TierSpec, load_registry
+from ..sources import SourcePolicy
 from ..store import PURGE_INTERVAL_SECONDS, ImageStore, retention_days_from_env
 from .file_service import FileService
 from .files_api_service import FilesAPIService
@@ -77,6 +78,7 @@ class AppServices:
     registry: ModelRegistry | None = None
     _owns_store: bool = field(default=False, init=False, repr=False)
     _purge_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
+    _source_policy: SourcePolicy | None = field(default=None, init=False, repr=False)
 
     def __post_init__(self) -> None:
         self.engine.store = self.store
@@ -127,6 +129,12 @@ class AppServices:
                     logger.warning(f"Image expiry purge failed: {e}")
             await asyncio.sleep(self.purge_interval)
 
+    def source_policy(self) -> SourcePolicy:
+        """Which image sources this deployment accepts (design 3.5, 6.5, 6.6)."""
+        if self._source_policy is None:
+            self._source_policy = SourcePolicy.from_config(self.server_config)
+        return self._source_policy
+
     def model_registry(self) -> ModelRegistry:
         """The registry the engine routes with (loaded from the environment if none was given)."""
         if self.registry is None:
@@ -165,9 +173,12 @@ class AppServices:
             yield self
         finally:
             task, self._purge_task = self._purge_task, None
-            if task is not None:
-                await self._stop_purge(task)
-            self.close_store()
+            try:
+                if task is not None:
+                    await self._stop_purge(task)
+            finally:
+                # Even if stopping the purge is cancelled or fails (R-T-P11-006 P2-2).
+                self.close_store()
 
 
 def services_from(ctx: Any = None) -> AppServices:
