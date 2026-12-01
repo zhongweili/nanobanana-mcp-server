@@ -152,7 +152,7 @@ def register_stored_image_resources(server: FastMCP):
             storage_service = _legacy_storage()
 
             # Get all images
-            images = storage_service.list_images(include_expired=False)
+            images = storage_service.list_images()
 
             # Get storage stats
             stats = storage_service.get_storage_stats()

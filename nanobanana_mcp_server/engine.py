@@ -21,6 +21,7 @@ import os
 from pathlib import Path
 import tempfile
 from typing import TYPE_CHECKING, Any
+import weakref
 
 from fastmcp.utilities.types import Image as MCPImage
 from google.genai import types as gx
@@ -105,7 +106,7 @@ class EngineResult:
     model_id: str
     requested: int
     images: list[EngineImage] = field(default_factory=list)
-    errors: list[BaseException] = field(default_factory=list)
+    errors: list[Exception] = field(default_factory=list)
 
     @property
     def previews(self) -> list[MCPImage]:
@@ -163,6 +164,19 @@ class ImageEngine:
         self.store = store
         self.progress = progress
         self.max_concurrency = max(1, max_concurrency)
+        # One semaphore per event loop, shared by every call on that loop, so the
+        # limit bounds all upstream requests in flight, not each call's own batch.
+        self._semaphores: weakref.WeakKeyDictionary[
+            asyncio.AbstractEventLoop, asyncio.Semaphore
+        ] = weakref.WeakKeyDictionary()
+
+    def _semaphore(self) -> asyncio.Semaphore:
+        loop = asyncio.get_running_loop()
+        semaphore = self._semaphores.get(loop)
+        if semaphore is None:
+            semaphore = asyncio.Semaphore(self.max_concurrency)
+            self._semaphores[loop] = semaphore
+        return semaphore
 
     def client_for(self, tier: ModelTier) -> GeminiClient:
         try:
@@ -190,11 +204,16 @@ class ImageEngine:
         aspect_ratio: str | None = None,
         resolution: str | None = "high",
         thinking_level: ThinkingLevel | str | None = None,
-        enable_grounding: bool = True,
+        enable_grounding: bool = False,
         output_path: str | None = None,
         handle_params: dict[str, Any] | None = None,
     ) -> EngineResult:
-        """Text (plus optional reference images) to ``n`` images, requested concurrently."""
+        """Text (plus optional reference images) to ``n`` images, requested concurrently.
+
+        ``enable_grounding`` attaches the Google Search tool (NB2/Pro only); it is
+        off unless the caller asks for it.
+        """
+        _check_count(n)
         client = self.client_for(tier)
         cfg = client.gemini_config
         flash = self._is_flash(tier)
@@ -274,6 +293,7 @@ class ImageEngine:
         handle_params: dict[str, Any] | None = None,
     ) -> EngineResult:
         """Edit one source image; ``n`` requests run concurrently."""
+        _check_count(n)
         client = self.client_for(tier)
         cfg = client.gemini_config
         flash = self._is_flash(tier)
@@ -349,16 +369,19 @@ class ImageEngine:
             result = EngineResult(tier=tier, model_id=client.model_name, requested=n)
             successes: list[tuple[int, list[bytes]]] = []
             for i, outcome in enumerate(outcomes, start=1):
-                if isinstance(outcome, BaseException):
+                if isinstance(outcome, Exception):
                     logger.error(f"{operation} request {i}/{n} failed: {outcome}")
                     result.errors.append(outcome)
+                elif isinstance(outcome, BaseException):
+                    # Cancellation, KeyboardInterrupt, SystemExit: not a partial failure.
+                    raise outcome
                 else:
                     successes.append((i, outcome))
             if not successes:
                 raise result.errors[0]
 
             fmt = str(getattr(client.gemini_config, "default_image_format", "png"))
-            result.images = await asyncio.to_thread(
+            result.images, decode_errors = await asyncio.to_thread(
                 self._persist_all,
                 successes,
                 plan.base_meta,
@@ -369,6 +392,9 @@ class ImageEngine:
                 handle_params,
                 name_for,
             )
+            result.errors.extend(decode_errors)
+            if not result.images:
+                raise result.errors[0]
         except BaseException as e:
             self._progress_end(op_id, error=e)
             raise
@@ -383,7 +409,7 @@ class ImageEngine:
         A failed call yields its exception in place. Cancelling the caller cancels
         every call still running and waits for them to finish.
         """
-        semaphore = asyncio.Semaphore(self.max_concurrency)
+        semaphore = self._semaphore()
 
         async def one() -> list[bytes]:
             async with semaphore:
@@ -408,34 +434,49 @@ class ImageEngine:
         prompt: str,
         handle_params: dict[str, Any] | None,
         name_for: Callable[[int, int, str, str], str],
-    ) -> list[EngineImage]:
-        """Write every image in request order; derived ``output_path`` names use that order."""
-        images: list[EngineImage] = []
-        overall = 0
+    ) -> tuple[list[EngineImage], list[Exception]]:
+        """Write every image in request order; derived ``output_path`` names use that order.
+
+        Every image is decoded before any is written: an unreadable one becomes an
+        error of its own and is skipped, so a bad image never leaves the good ones
+        of the same call half-stored or the whole call failed after a write.
+        """
+        decoded: list[tuple[int, int, bytes, tuple[int, int]]] = []
+        errors: list[Exception] = []
         for response_index, blobs in successes:
             for image_index, data in enumerate(blobs, start=1):
-                overall += 1
-                meta = dict(base_meta)
-                meta.update({"response_index": response_index, "image_index": image_index})
-                if meta.get("type") == "edit":
-                    meta["edit_index"] = overall
-                ts = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
-                digest = hashlib.md5(data, usedforsecurity=False).hexdigest()[:8]
-                default_name = f"{name_for(response_index, image_index, digest, ts)}.{fmt}"
-                images.append(
-                    self._persist_one(
-                        data,
-                        meta,
-                        fmt,
-                        output_path=output_path,
-                        default_name=default_name,
-                        index=overall,
-                        kind=kind,
-                        prompt=prompt,
-                        handle_params=handle_params,
-                    )
+                try:
+                    size = _image_size(data)
+                except ImageProcessingError as e:
+                    logger.error(f"Response {response_index} image {image_index}: {e}")
+                    errors.append(e)
+                    continue
+                decoded.append((response_index, image_index, data, size))
+
+        images: list[EngineImage] = []
+        for overall, (response_index, image_index, data, size) in enumerate(decoded, start=1):
+            meta = dict(base_meta)
+            meta.update({"response_index": response_index, "image_index": image_index})
+            if meta.get("type") == "edit":
+                meta["edit_index"] = overall
+            ts = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
+            digest = hashlib.md5(data, usedforsecurity=False).hexdigest()[:8]
+            default_name = f"{name_for(response_index, image_index, digest, ts)}.{fmt}"
+            images.append(
+                self._persist_one(
+                    data,
+                    meta,
+                    fmt,
+                    size=size,
+                    output_path=output_path,
+                    default_name=default_name,
+                    index=overall,
+                    kind=kind,
+                    prompt=prompt,
+                    handle_params=handle_params,
                 )
-        return images
+            )
+        return images, errors
 
     def _persist_one(
         self,
@@ -443,6 +484,7 @@ class ImageEngine:
         meta: dict[str, Any],
         fmt: str,
         *,
+        size: tuple[int, int],
         output_path: str | None,
         default_name: str,
         index: int,
@@ -450,12 +492,7 @@ class ImageEngine:
         prompt: str,
         handle_params: dict[str, Any] | None,
     ) -> EngineImage:
-        try:
-            with PILImage.open(BytesIO(data)) as im:
-                width, height = im.size
-        except Exception as e:
-            raise ImageProcessingError(f"Gemini returned unreadable image data: {e}") from e
-
+        width, height = size
         full_path = resolve_output_path(
             output_path=output_path,
             default_dir=self.output_dir,
@@ -566,6 +603,21 @@ class ImageEngine:
             self.progress.cancel_operation(op_id)
         else:
             self.progress.fail_operation(op_id, str(error))
+
+
+def _check_count(n: int) -> None:
+    if isinstance(n, bool) or not isinstance(n, int) or n < 1:
+        raise ValidationError(f"n must be a positive integer, got {n!r}")
+
+
+def _image_size(data: bytes) -> tuple[int, int]:
+    """Size of fully decoded image bytes; ``ImageProcessingError`` if they are unreadable."""
+    try:
+        with PILImage.open(BytesIO(data)) as im:
+            im.load()
+            return im.size
+    except Exception as e:
+        raise ImageProcessingError(f"Gemini returned unreadable image data: {e}") from e
 
 
 def _write_atomic(path: str, data: bytes) -> None:

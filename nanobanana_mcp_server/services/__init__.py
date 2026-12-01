@@ -102,8 +102,15 @@ class AppServices:
         while True:
             store = self.store
             if store is not None:
+                purge = asyncio.ensure_future(asyncio.to_thread(store.purge_expired))
                 try:
-                    await asyncio.to_thread(store.purge_expired)
+                    await asyncio.shield(purge)
+                except asyncio.CancelledError:
+                    # Cancelling cannot stop the worker thread: wait for it, so the
+                    # lifespan never closes the store under a running purge.
+                    with contextlib.suppress(Exception):
+                        await purge
+                    raise
                 except Exception as e:
                     logger.warning(f"Image expiry purge failed: {e}")
             await asyncio.sleep(self.purge_interval)
@@ -119,6 +126,7 @@ class AppServices:
             task, self._purge_task = self._purge_task, None
             if task is not None:
                 task.cancel()
+                # Returns only after an in-flight purge thread has finished.
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
             self.close_store()

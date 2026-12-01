@@ -253,6 +253,12 @@ def register_generate_image_tool(server: FastMCP):
                     )
 
             engine = services.engine
+            # Grounding stays off in 0.6 T4, as it effectively was in 0.5 (the
+            # Google Search tool was never sent), whatever enable_grounding says:
+            # the schema default (true) and the tools/list snapshot are unchanged
+            # until T6 flips the default to false and wires the flag through
+            # (design 12.1 #7). Only ImageEngine.generate attaches the tool.
+            grounding_applied = False
             handle_params = {
                 "mode": detected_mode,
                 "model_tier": selected_tier.value,
@@ -262,7 +268,7 @@ def register_generate_image_tool(server: FastMCP):
                 "resolution": resolution,
                 "aspect_ratio": aspect_ratio,
                 "thinking_level": thinking_level,
-                "grounding": enable_grounding,
+                "grounding": grounding_applied,
                 "negative_prompt": negative_prompt,
             }
 
@@ -315,7 +321,7 @@ def register_generate_image_tool(server: FastMCP):
                     aspect_ratio=aspect_ratio,
                     resolution=resolution,
                     thinking_level=thinking_level,
-                    enable_grounding=enable_grounding,
+                    enable_grounding=grounding_applied,
                     output_path=output_path,
                     handle_params=handle_params,
                 )
@@ -397,13 +403,13 @@ def register_generate_image_tool(server: FastMCP):
                 # Add model-specific information
                 if selected_tier == ModelTier.PRO:
                     summary_lines.append(f"📏 **Resolution**: {resolution}")
-                    if enable_grounding:
+                    if grounding_applied:
                         summary_lines.append("🔍 **Grounding**: Enabled (Google Search)")
                 elif selected_tier == ModelTier.NB2:
                     if thinking_level:
                         summary_lines.append(f"🧠 **Thinking Level**: {thinking_level}")
                     summary_lines.append(f"📏 **Resolution**: {resolution}")
-                    if enable_grounding:
+                    if grounding_applied:
                         summary_lines.append("🔍 **Grounding**: Enabled (Google Search)")
                     if aspect_ratio in ("4:1", "1:4", "8:1", "1:8"):
                         summary_lines.append(f"📐 **Extreme Aspect Ratio**: {aspect_ratio}")
@@ -481,9 +487,8 @@ def register_generate_image_tool(server: FastMCP):
                 "auto_selected": tier == ModelTier.AUTO,
                 "thinking_level": thinking_level if selected_tier == ModelTier.NB2 else None,
                 "resolution": resolution,
-                "grounding_enabled": enable_grounding
-                if selected_tier in (ModelTier.PRO, ModelTier.NB2)
-                else False,
+                "grounding_enabled": grounding_applied
+                and selected_tier in (ModelTier.PRO, ModelTier.NB2),
                 "requested": n,
                 "returned": len(thumbnail_images),
                 "negative_prompt_applied": bool(negative_prompt),

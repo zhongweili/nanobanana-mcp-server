@@ -546,3 +546,229 @@ async def test_tool_reports_safety_block_as_an_error(tmp_path: Path) -> None:
     async with Client(app.server) as client:
         with pytest.raises(ToolError, match="safety"):
             await client.call_tool("generate_image", {"prompt": "x", "model_tier": "nb2"})
+
+
+# --- R2: grounding off on the legacy tool path (L1c P1-1) -----------------------------------
+
+
+def _search_tools(config: Any) -> list[Any]:
+    return [t for t in (config.tools or []) if t.google_search is not None]
+
+
+def test_engine_generate_defaults_to_no_grounding(tmp_path: Path) -> None:
+    services = fake_services(tmp_path)
+    for tier in (ModelTier.NB2, ModelTier.PRO):
+        result = run(services.engine.generate(tier=tier, prompt="x"))
+        assert _search_tools(models_of(services, tier).calls[-1]["config"]) == []
+        assert result.metadata[0]["grounding_enabled"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["nb2", "pro"])
+@pytest.mark.parametrize("extra", [{}, {"enable_grounding": True}])
+async def test_generate_image_tool_never_sends_google_search(
+    tmp_path: Path, tier: str, extra: dict[str, Any]
+) -> None:
+    app = NanoBananaMCP(ServerConfig())
+    app.services = fake_services(tmp_path)
+    async with Client(app.server) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "a banana", "model_tier": tier, **extra}
+        )
+    calls = models_of(app.services, ModelTier(tier)).calls
+    assert len(calls) == 1
+    assert _search_tools(calls[0]["config"]) == []
+    assert result.structured_content["grounding_enabled"] is False
+    assert "Grounding" not in result.content[0].text
+
+
+# --- R2: legacy file://images listing (L1c P2-1) ---------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_legacy_file_images_listing_reads_without_error(tmp_path: Path) -> None:
+    import json
+
+    from nanobanana_mcp_server.config.settings import GeminiConfig
+    from nanobanana_mcp_server.resources.stored_images import register_stored_image_resources
+    from nanobanana_mcp_server.services.image_storage_service import ImageStorageService
+
+    legacy_dir = tmp_path / "temp_images"
+    legacy_dir.mkdir()
+    entry = {
+        "id": "abc", "filename": "abc.png", "full_path": str(legacy_dir / "abc.png"),
+        "thumbnail_path": str(legacy_dir / "abc_thumb.jpeg"), "size_bytes": 10,
+        "thumbnail_size_bytes": 5, "mime_type": "image/png", "created_at": 1.0,
+        "expires_at": 2.0, "width": 8, "height": 8, "thumbnail_width": 4,
+        "thumbnail_height": 4, "metadata": {},
+    }
+    (legacy_dir / "image_registry.json").write_text(json.dumps({"abc": entry}))
+
+    app = NanoBananaMCP(ServerConfig())
+    app.services = fake_services(tmp_path)
+    app.services.legacy_storage = ImageStorageService(GeminiConfig(), str(legacy_dir))
+    register_stored_image_resources(app.server)
+    async with Client(app.server) as client:
+        contents = await client.read_resource("file://images")
+    body = json.loads(contents[0].text)
+    assert "error" not in body
+    assert body["count"] == 1 and body["images"][0]["id"] == "abc"
+
+
+# --- R2: one concurrency limit across calls (L1c P2-2) -----------------------------------------
+
+
+def _counting_slow_models(state: dict[str, int], delay: float = 0.01) -> FakeModels:
+    async def slow():
+        state["now"] += 1
+        state["peak"] = max(state["peak"], state["now"])
+        await asyncio.sleep(delay)
+        state["now"] -= 1
+        return image_response(png_bytes())
+
+    return FakeModels(default=slow)
+
+
+def test_concurrency_limit_is_shared_by_concurrent_calls(tmp_path: Path) -> None:
+    state = {"now": 0, "peak": 0}
+    engine = engine_for(_counting_slow_models(state), tmp_path, max_concurrency=3)
+
+    async def scenario():
+        return await asyncio.gather(
+            *(engine.generate(tier=ModelTier.NB2, prompt=f"p{i}", n=2) for i in range(5))
+        )
+
+    results = run(scenario())
+    assert state["peak"] == 3  # 10 requests from 5 calls, never more than 3 at once
+    assert [len(r.images) for r in results] == [2] * 5
+
+
+def test_shared_limit_works_on_each_new_event_loop(tmp_path: Path) -> None:
+    state = {"now": 0, "peak": 0}
+    engine = engine_for(_counting_slow_models(state, 0.001), tmp_path, max_concurrency=2)
+    for _ in range(2):  # a semaphore bound to a finished loop must not be reused
+        result = run(engine.generate(tier=ModelTier.NB2, prompt="x", n=3))
+        assert len(result.images) == 3
+    assert state["peak"] == 2
+
+
+def test_build_services_takes_the_limit_from_server_config(tmp_path: Path) -> None:
+    from nanobanana_mcp_server.services import build_services
+
+    services = build_services(
+        ServerConfig(gemini_api_key="test-key", image_output_dir=str(tmp_path / "out"),
+                     max_concurrent_requests=7)
+    )
+    assert services.engine.max_concurrency == 7
+
+
+# --- R2: error collection and entry checks (L1c P3-1, P3-2, P3-3) --------------------------------
+
+
+class _Abort(BaseException):
+    pass
+
+
+def test_base_exceptions_from_a_request_are_raised_not_collected(tmp_path: Path) -> None:
+    models = FakeModels([image_response(colored(1)), _Abort("stop")])
+    engine = engine_for(models, tmp_path)
+    with pytest.raises(_Abort):
+        run(engine.generate(tier=ModelTier.NB2, prompt="x", n=2))
+    assert not (tmp_path / "out").exists()
+
+
+def test_a_cancelled_request_cancels_the_call_instead_of_counting_as_failure(
+    tmp_path: Path,
+) -> None:
+    models = FakeModels([image_response(colored(1)), asyncio.CancelledError()])
+    engine = engine_for(models, tmp_path)
+    with pytest.raises(asyncio.CancelledError):
+        run(engine.generate(tier=ModelTier.NB2, prompt="x", n=2))
+    assert not (tmp_path / "out").exists()
+
+
+@pytest.mark.parametrize("n", [0, -1, True])
+def test_non_positive_n_is_a_validation_error(tmp_path: Path, n: Any) -> None:
+    from nanobanana_mcp_server.core.exceptions import ValidationError
+
+    models = FakeModels()
+    engine = engine_for(models, tmp_path)
+    with pytest.raises(ValidationError):
+        run(engine.generate(tier=ModelTier.NB2, prompt="x", n=n))
+    with pytest.raises(ValidationError):
+        run(engine.edit(tier=ModelTier.NB2, instruction="x", n=n,
+                        source=InputImage(data=png_bytes())))
+    assert models.calls == []
+
+
+def test_an_unreadable_image_is_an_error_and_leaves_no_orphan(tmp_path: Path) -> None:
+    from nanobanana_mcp_server.core.exceptions import ImageProcessingError
+
+    store = ImageStore(tmp_path / "out")
+    try:
+        models = FakeModels([image_response(colored(1)), image_response(b"not an image")])
+        engine = engine_for(models, tmp_path, store=store)
+        result = run(engine.generate(tier=ModelTier.NB2, prompt="x", n=2))
+        assert [m["response_index"] for m in result.metadata] == [1]
+        assert len(result.errors) == 1 and isinstance(result.errors[0], ImageProcessingError)
+        assert [r.image_id for r in store.state.all_images()] == [result.metadata[0]["image_id"]]
+    finally:
+        store.close()
+
+
+def test_every_image_unreadable_raises_and_writes_nothing(tmp_path: Path) -> None:
+    from nanobanana_mcp_server.core.exceptions import ImageProcessingError
+
+    store = ImageStore(tmp_path / "out")
+    try:
+        models = FakeModels([image_response(b"junk"), image_response(png_bytes()[:20])])
+        engine = engine_for(models, tmp_path, store=store)
+        with pytest.raises(ImageProcessingError):
+            run(engine.generate(tier=ModelTier.NB2, prompt="x", n=2))
+        assert store.state.all_images() == []
+        assert not [p for p in (tmp_path / "out").iterdir() if p.suffix == ".png"]
+    finally:
+        store.close()
+
+
+# --- R2: shutdown waits for an in-flight purge (L1c P3-4) ----------------------------------------
+
+
+def test_lifespan_exit_waits_for_a_running_purge_before_closing(tmp_path: Path) -> None:
+    import threading
+
+    order: list[str] = []
+    started = threading.Event()
+    release = threading.Event()
+
+    def opener() -> ImageStore:
+        store = ImageStore(tmp_path / "root")
+        real_close = store.close
+
+        def slow_purge() -> int:
+            started.set()
+            release.wait(5)
+            order.append("purge-done")
+            return 0
+
+        def close() -> None:
+            order.append("close")
+            real_close()
+
+        store.purge_expired = slow_purge  # type: ignore[method-assign]
+        store.close = close  # type: ignore[method-assign]
+        return store
+
+    services = fake_services(tmp_path)
+    services.store_opener = opener
+    services.purge_interval = 3600
+
+    async def scenario():
+        async with services.running():
+            while not started.is_set():
+                await asyncio.sleep(0.001)
+            threading.Timer(0.05, release.set).start()
+        assert services._purge_task is None
+
+    run(scenario())
+    assert order == ["purge-done", "close"]
