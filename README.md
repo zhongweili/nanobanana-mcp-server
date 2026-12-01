@@ -1,96 +1,55 @@
 # Nano Banana MCP Server 🍌
 
 > [!IMPORTANT]
-> **Coming in 0.6.0: a new tool surface.** `generate_image` will only generate and a new `edit_image` tool will edit. Images will be referenced by `image_id` instead of Files API `file_id`. `upload_file`, `show_output_stats` and `maintenance` will be replaced, and `mode` and `system_instruction` removed. 0.5.x works exactly like 0.4.x, except that a call using `generate_image`'s `file_id`, `mode` (other than `auto`) or `system_instruction`, or the `upload_file` or `maintenance` tool, also reports that use in `structured_content.deprecations`. `show_output_stats` is unchanged in 0.5.x and reports nothing. If your own scripts or prompts hard-code the old parameter names, pin `uvx nanobanana-mcp-server@0.5` until you have migrated.
+> **0.6.0 changes the tools.** `generate_image` now only generates and the new `edit_image` edits; images are referenced by `image_id` handles; `upload_file`, `show_output_stats`, `maintenance` and the six MCP prompts are gone, replaced by `list_images`, `delete_images`, `list_models` and a companion Skill. Environment variables and the default image folder are unchanged. Agents that read `tools/list` adapt by themselves; scripts, prompts or Skills that hard-code the 0.4 parameter names need [the migration guide](docs/MIGRATION-0.6.md). Two ways to keep the old behaviour for now: set `NANOBANANA_COMPAT=0.4` (serves the 0.4 tools on the 0.6 engine, removed in 1.0), or pin `uvx nanobanana-mcp-server@0.5`.
 
-A production-ready **Model Context Protocol (MCP)** server that provides AI-powered image generation capabilities through Google's **Gemini** models with intelligent model selection.
-
-## ⭐ NEW: Nano Banana 2 — Gemini 3.1 Flash Image! 🍌🚀
-
-**Nano Banana 2** (`gemini-3.1-flash-image-preview`) is now the **default model** — delivering Pro-level quality at Flash speed:
-
-- 🍌 **Flash Speed + 4K Quality**: Up to 3840px at Gemini 2.5 Flash latency
-- 🌐 **Google Search Grounding**: Real-world knowledge for factually accurate images
-- 🎯 **Subject Consistency**: Up to 5 characters and 14 objects per scene
-- ✍️ **Precision Text Rendering**: Crystal-clear text placement in images
-- 🏆 **Gemini 3 Pro Image** still available for maximum reasoning depth
+An **MCP (Model Context Protocol)** server that lets agents generate and edit images with Google's **Gemini** image models: Nano Banana 2 (Gemini 3.1 Flash Image, the default), Nano Banana Pro (Gemini 3 Pro Image) and Nano Banana (Gemini 2.5 Flash Image).
 
 <a href="https://glama.ai/mcp/servers/@zhongweili/nanobanana-mcp-server">
   <img width="380" height="200" src="https://glama.ai/mcp/servers/@zhongweili/nanobanana-mcp-server/badge" alt="nanobanana-mcp-server MCP server" />
 </a>
 
-## ✨ Features
-
-- 🎨 **Multi-Model AI Image Generation**: Three Gemini models with intelligent automatic selection
-- 🍌 **Gemini 3.1 Flash Image (NB2)**: Default model — 4K resolution at Flash speed with grounding
-- 🏆 **Gemini 3 Pro Image**: Maximum reasoning depth for the most complex compositions
-- ⚡ **Gemini 2.5 Flash Image**: Legacy Flash model for high-volume rapid prototyping
-- 🤖 **Smart Model Selection**: Automatically routes to NB2 or Pro based on your prompt
-- 📐 **Aspect Ratio Control** ⭐ NEW: Specify output dimensions (1:1, 16:9, 9:16, 21:9, and more)
-- 📋 **Smart Templates**: Pre-built prompt templates for photography, design, and editing
-- 📁 **File Management**: Upload and manage files via Gemini Files API
-- 🔍 **Resource Discovery**: Browse templates and file metadata through MCP resources
-- 🛡️ **Production Ready**: Comprehensive error handling, logging, and validation
-- ⚡ **High Performance**: Optimized architecture with intelligent caching
-
-## 🚀 Quick Start
-
-### Prerequisites
-
-1. **Google Gemini API Key** - [Get one free here](https://makersuite.google.com/app/apikey)
-2. **Python 3.11+** (for development only)
-
-### Installation
-
-Option 1: From MCP Registry (Recommended)
-This server is available in the [Model Context Protocol Registry](https://registry.modelcontextprotocol.io/?q=nanobanana). Search for "nanobanana" or use the MCP name below with your MCP client.
-
 mcp-name: io.github.zhongweili/nanobanana-mcp-server
 
-Option 2: Using `uvx`
+## What it does
+
+| Tool | Purpose |
+|---|---|
+| `generate_image` | Text to image, optionally guided by up to 3 reference images |
+| `edit_image` | Change one image by instruction (plus up to 2 references); always produces a new image |
+| `list_images` | Page through stored images, newest first, with total count and bytes |
+| `delete_images` | Delete stored images by handle or age; dry run by default |
+| `list_models` | Model tiers, the model ID each will use, capabilities, availability and price per image |
+
+- **Handles, not hidden state.** Every result image gets an `image_id` (`img_` plus 26 characters). Pass it to `edit_image` or `reference_images` in any later call, in any conversation. Local file paths (and, if enabled, `https://` URLs) work as sources too and are imported on first use.
+- **Typed arguments.** Tiers, resolutions, aspect ratios, thinking levels and previews are enums; an invalid or unsupported combination is an error that says which tier supports it, never a silent fallback.
+- **Structured results.** Each call returns a short text summary, a `resource_link` per image (`nanobanana://images/{image_id}`), an inline 512px thumbnail by default, and `structuredContent` with handles, paths, model, request and cost.
+- **Spend guard.** Costs are estimated before Gemini is called; expensive calls need the user's confirmation and daily limits cannot be bypassed by any argument.
+- **MCP 2026-07-28 and older clients.** One process serves the stateless 2026-07-28 protocol and the handshake protocol up to 2025-11-25. Long calls can run as MCP Tasks (optional extra).
+
+Resources: `nanobanana://images/{image_id}` (original), `nanobanana://images/{image_id}/thumbnail` (512px JPEG), `nanobanana://images/{image_id}/meta` (metadata JSON) and `nanobanana://models` (same as `list_models`). The server registers no MCP prompts; prompt-writing guidance lives in the companion Skill.
+
+## Quick start
+
+You need a Gemini API key ([Google AI Studio](https://aistudio.google.com/apikey)) or a Google Cloud project with Vertex AI, and [uv](https://docs.astral.sh/uv/) (which provides `uvx`). Python 3.11+ is only needed for development.
 
 ```bash
-uvx nanobanana-mcp-server@latest
+uvx nanobanana-mcp-server@latest --help      # check that it installs and runs
 ```
 
-Option 3: Using `pip`
+The package is also in the [MCP Registry](https://registry.modelcontextprotocol.io/?q=nanobanana) and on PyPI (`pip install nanobanana-mcp-server`).
+
+### Claude Code
 
 ```bash
-pip install nanobanana-mcp-server
+claude mcp add nanobanana -e GEMINI_API_KEY=your-gemini-api-key -- uvx nanobanana-mcp-server@latest
 ```
 
-## 🔧 Configuration
-
-### Authentication Methods
-
-Nano Banana supports two authentication methods via `NANOBANANA_AUTH_METHOD`:
-
-1. **API Key** (`api_key`): Uses `GEMINI_API_KEY`. Best for local development and simple deployments.
-2. **Vertex AI ADC** (`vertex_ai`): Uses Google Cloud Application Default Credentials. Best for production on Google Cloud (Cloud Run, GKE, GCE).
-3. **Automatic** (`auto`): Defaults to API Key if present, otherwise tries Vertex AI.
-
-#### 1. API Key Authentication (Default)
-
-Set `GEMINI_API_KEY` environment variable.
-
-#### 2. Vertex AI Authentication (Google Cloud)
-
-Required environment variables:
-
-- `NANOBANANA_AUTH_METHOD=vertex_ai` (or `auto`)
-- `GCP_PROJECT_ID=your-project-id`
-- `GCP_REGION=global` (default; required for Gemini 3 Pro Image and NB2. Use `us-central1` only for the legacy 2.5 Flash Image model.)
-
-**Prerequisites**:
-
-- Enable Vertex AI API: `gcloud services enable aiplatform.googleapis.com`
-- Grant IAM Role: `roles/aiplatform.user` to the service account.
+Then install the companion Skill (next section) so Claude knows how to use the tools well.
 
 ### Claude Desktop
 
-#### Option 1: Using Published Server (Recommended)
-
-Add to your `claude_desktop_config.json`:
+Add to `claude_desktop_config.json` (macOS: `~/Library/Application Support/Claude/claude_desktop_config.json`, Windows: `%APPDATA%\Claude\claude_desktop_config.json`):
 
 ```json
 {
@@ -99,97 +58,20 @@ Add to your `claude_desktop_config.json`:
       "command": "uvx",
       "args": ["nanobanana-mcp-server@latest"],
       "env": {
-        "GEMINI_API_KEY": "your-gemini-api-key-here"
+        "GEMINI_API_KEY": "your-gemini-api-key"
       }
     }
   }
 }
 ```
-
-#### Option 2: Using Local Source (Development)
-
-If you are running from source code, point to your local installation:
-
-```json
-{
-  "mcpServers": {
-    "nanobanana-local": {
-      "command": "uv",
-      "args": ["run", "python", "-m", "nanobanana_mcp_server.server"],
-      "cwd": "/absolute/path/to/nanobanana-mcp-server",
-      "env": {
-        "GEMINI_API_KEY": "your-gemini-api-key-here"
-      }
-    }
-  }
-}
-```
-
-#### Option 3: Using Vertex AI (ADC)
-
-To authenticate with Google Cloud Application Default Credentials (instead of an API Key):
-
-```json
-{
-  "mcpServers": {
-    "nanobanana-adc": {
-      "command": "uvx",
-      "args": ["nanobanana-mcp-server@latest"],
-      "env": {
-        "NANOBANANA_AUTH_METHOD": "vertex_ai",
-        "GCP_PROJECT_ID": "your-project-id",
-        "GCP_REGION": "global"
-      }
-    }
-  }
-}
-```
-
-**Configuration file locations:**
-
-- **macOS**: `~/Library/Application Support/Claude/claude_desktop_config.json`
-- **Windows**: `%APPDATA%\Claude\claude_desktop_config.json`
-
-### Claude Code (VS Code Extension)
-
-Install and configure in VS Code:
-
-1. Install the Claude Code extension
-2. Open Command Palette (`Cmd/Ctrl + Shift + P`)
-3. Run "Claude Code: Add MCP Server"
-4. Configure:
-   ```json
-   {
-     "name": "nanobanana",
-     "command": "uvx",
-     "args": ["nanobanana-mcp-server@latest"],
-     "env": {
-       "GEMINI_API_KEY": "your-gemini-api-key-here"
-     }
-   }
-   ```
 
 ### Cursor
 
-Add to Cursor's MCP configuration:
-
-```json
-{
-  "mcpServers": {
-    "nanobanana": {
-      "command": "uvx",
-      "args": ["nanobanana-mcp-server@latest"],
-      "env": {
-        "GEMINI_API_KEY": "your-gemini-api-key-here"
-      }
-    }
-  }
-}
-```
+Add the same `mcpServers` entry as for Claude Desktop to Cursor's MCP configuration.
 
 ### OpenAI Codex
 
-Add to `~/.codex/config.toml` (global) or `.codex/config.toml` (project-scoped):
+Add to `~/.codex/config.toml` (global) or `.codex/config.toml` (project):
 
 ```toml
 [mcp_servers.nanobanana]
@@ -197,22 +79,12 @@ command = "uvx"
 args = ["nanobanana-mcp-server@latest"]
 
 [mcp_servers.nanobanana.env]
-GEMINI_API_KEY = "your-gemini-api-key-here"
+GEMINI_API_KEY = "your-gemini-api-key"
 ```
 
-Or add via the CLI:
+The file is shared by the Codex CLI and IDE extension; a TOML syntax error breaks both.
 
-```bash
-codex mcp add
-```
-
-Codex supports both the CLI and VSCode extension using the same `config.toml`. Once added, Codex can call `generate_image`, `edit_image`, and `upload_file` tools directly in your coding sessions.
-
-> **Note**: The Codex config file is shared by the CLI and the IDE extension. A TOML syntax error will break both simultaneously, so validate your edits carefully.
-
-### Continue.dev (VS Code/JetBrains)
-
-Add to your `config.json`:
+### Continue.dev
 
 ```json
 {
@@ -221,325 +93,214 @@ Add to your `config.json`:
       "name": "nanobanana",
       "command": "uvx",
       "args": ["nanobanana-mcp-server@latest"],
-      "env": {
-        "GEMINI_API_KEY": "your-gemini-api-key-here"
-      }
+      "env": { "GEMINI_API_KEY": "your-gemini-api-key" }
     }
   ]
 }
 ```
 
-### Open WebUI
+### Any other MCP client
 
-Configure in Open WebUI settings:
+Run `uvx nanobanana-mcp-server@latest` (or `python -m nanobanana_mcp_server.server` after `pip install`) as a STDIO server with `GEMINI_API_KEY` in its environment.
+
+### Vertex AI instead of an API key
 
 ```json
-{
-  "mcp_servers": {
-    "nanobanana": {
-      "command": ["uvx", "nanobanana-mcp-server@latest"],
-      "env": {
-        "GEMINI_API_KEY": "your-gemini-api-key-here"
-      }
-    }
-  }
+"env": {
+  "NANOBANANA_AUTH_METHOD": "vertex_ai",
+  "GCP_PROJECT_ID": "your-project-id",
+  "GCP_REGION": "global"
 }
 ```
 
-### Gemini CLI / Generic MCP Client
+Uses Application Default Credentials. Enable the API (`gcloud services enable aiplatform.googleapis.com`) and grant `roles/aiplatform.user`. Keep `GCP_REGION=global` for Nano Banana 2 and Pro. `NANOBANANA_AUTH_METHOD=auto` (the default) uses the API key when one is set, otherwise Vertex AI.
+
+## Companion Skill
+
+`skills/nanobanana-images/` is an [Agent Skill](https://docs.claude.com/en/docs/agents-and-tools/agent-skills/overview) that teaches an agent how to use this server: keep and pass back `image_id` handles, choose tier and resolution by cost, handle spend confirmations and every error code, save results into a project, plus prompt-writing templates (the former MCP prompts) and multi-step recipes. The server works without it; agents use it better with it.
+
+The Skill ships inside the package. Copy it into your agent's Skill directory:
 
 ```bash
-# Set environment variable
-export GEMINI_API_KEY="your-gemini-api-key-here"
-
-# Run server in stdio mode
-uvx nanobanana-mcp-server@latest
-
-# Or with pip installation
-python -m nanobanana_mcp_server.server
+# Claude Code (user-wide); use .claude/skills/ inside a project for one project only
+cp -R "$(uvx nanobanana-mcp-server@latest --skill-path)" ~/.claude/skills/
 ```
 
-## 🤖 Model Selection
+Copy rather than symlink: `uvx` keeps the package in a cache that changes on upgrade. Copy again after upgrading. From a git checkout you can symlink `skills/nanobanana-images` instead.
 
-Nano Banana supports three Gemini models with intelligent automatic selection:
+## Using the tools
 
-### 🍌 NB2 — Nano Banana 2 (Gemini 3.1 Flash Image) ⭐ DEFAULT
+The tool descriptions in `tools/list` are written for the model, and the Skill covers usage in depth. The essentials:
 
-**Flash speed with Pro-level quality — the best of both worlds**
-
-- **Quality**: Production-ready 4K output
-- **Resolution**: Up to 4K (3840px)
-- **Speed**: ~2-4 seconds per image (Flash-class latency)
-- **Special Features**:
-  - 🌐 **Google Search Grounding**: Real-world knowledge for factually accurate images
-  - 🎯 **Subject Consistency**: Up to 5 characters and 14 objects per scene
-  - ✍️ **Precision Text Rendering**: Clear, well-placed text in images
-- **Best for**: Almost everything — production assets, marketing, photography, text overlays
-- **model_tier**: `"nb2"` (or `"auto"` — NB2 is the auto default)
-
-### 🏆 Pro Model — Nano Banana Pro (Gemini 3 Pro Image)
-
-**Maximum reasoning depth for the most demanding compositions**
-
-- **Quality**: Highest available
-- **Resolution**: Up to 4K (3840px)
-- **Speed**: ~5-8 seconds per image
-- **Special Features**:
-  - 🧠 **Advanced Reasoning**: Configurable thinking levels (LOW/HIGH)
-  - 🌐 **Google Search Grounding**: Real-world knowledge integration
-  - 📐 **Media Resolution Control**: Fine-tune vision processing detail
-- **Best for**: Complex narrative scenes, intricate compositions, maximum reasoning required
-- **model_tier**: `"pro"`
-
-### ⚡ Flash Model (Gemini 2.5 Flash Image)
-
-**Legacy model for high-volume rapid iteration**
-
-- **Speed**: Very fast (2-3 seconds)
-- **Resolution**: Up to 1024px
-- **Best for**: High-volume generation, quick drafts where 4K is not needed
-- **model_tier**: `"flash"`
-
-### 🤖 Automatic Selection (Recommended)
-
-By default, the server uses **AUTO** mode which routes to **NB2** unless Pro's deeper reasoning is clearly needed:
-
-**Pro Model Selected When**:
-
-- Strong quality keywords: "4K", "professional", "production", "high-res", "HD"
-- High thinking level requested: `thinking_level="HIGH"`
-- Multi-image conditioning with multiple input images
-
-**NB2 Model Selected When** (default):
-
-- Standard requests, everyday image generation
-- Speed keywords: "quick", "draft", "sketch", "rapid"
-- High-volume batch generation (`n > 2`)
-
-### Usage Examples
-
-```python
-# Automatic selection (recommended) — routes to NB2 by default
-"A cat sitting on a windowsill"             # → NB2 (default)
-"Quick sketch of a cat"                     # → NB2 (speed keyword, NB2 is fast enough)
-"Professional 4K product photo"             # → Pro (strong quality keywords)
-
-# Explicit NB2 selection
-generate_image(
-    prompt="Product photo on white background",
-    model_tier="nb2",              # Nano Banana 2 (Flash speed + 4K)
-    resolution="4k",
-    enable_grounding=True
-)
-
-# Leverage Nano Banana Pro for complex reasoning
-generate_image(
-    prompt="Cinematic scene: three characters in a tense standoff at dusk",
-    model_tier="pro",              # Pro for deep reasoning
-    resolution="4k",
-    thinking_level="HIGH",         # Enhanced reasoning
-    enable_grounding=True
-)
-
-# Legacy Flash for high-volume drafts
-generate_image(
-    prompt="Simple icon",
-    model_tier="flash"             # Fast 1024px generation
-)
-
-# Control aspect ratio for different formats ⭐ NEW!
-generate_image(
-    prompt="Cinematic landscape at sunset",
-    aspect_ratio="21:9"            # Ultra-wide cinematic format
-)
-
-generate_image(
-    prompt="Instagram post about coffee",
-    aspect_ratio="1:1"             # Square format for social media
-)
-
-generate_image(
-    prompt="YouTube thumbnail design",
-    aspect_ratio="16:9"            # Standard video format
-)
-
-generate_image(
-    prompt="Mobile wallpaper of mountain vista",
-    aspect_ratio="9:16"            # Portrait format for phones
-)
+```text
+generate_image(prompt="A watercolour fox in a snowy birch forest", aspect_ratio="3:2")
+  → images[0].image_id = "img_7K3M…", path = "~/nanobanana-images/nb2_…png"
+edit_image(image="img_7K3M…", instruction="Add a red scarf to the fox; keep everything else")
+  → a new image_id; the original is unchanged
+generate_image(prompt="…", reference_images=["img_7K3M…", "/Users/me/ref.png"], output_path="~/proj/assets/")
+list_images(kind="edited")
+delete_images(older_than_days=30)                 # dry run: reports what would go
+delete_images(older_than_days=30, dry_run=false)  # deletes
 ```
 
-### 📐 Aspect Ratio Control
+`generate_image` parameters: `prompt` (required, up to 8192 characters), `n` (1–4), `model_tier` (`auto` | `nb2` | `pro` | `flash`), `resolution` (`1k` | `2k` | `4k`, default `1k`), `aspect_ratio` (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, `21:9`, and on `nb2` also `4:1`, `1:4`, `8:1`, `1:8`), `reference_images` (0–3), `negative_prompt`, `thinking_level` (`low` | `high`, `nb2` only), `enable_grounding` (Google Search grounding, default off), `preview` (`thumbnail` | `full` | `none`), `approved_cost_usd`, and on a local server `output_path`.
 
-Control the output image dimensions with the `aspect_ratio` parameter:
+`edit_image` takes `image` and `instruction` (required), `reference_images` (0–2), and the same `n`, `model_tier`, `resolution` (empty: follow the source), `aspect_ratio`, `thinking_level`, `preview`, `approved_cost_usd` and `output_path`.
 
-**Supported Aspect Ratios**:
+**Sources** (`image`, `reference_images`): an `image_id`; on a local server an absolute or `~` path inside the allowed directories (`NANOBANANA_ALLOWED_DIRS`; by default your home directory, the server's working directory, the temp directory and `IMAGE_OUTPUT_DIR`; dot-directories directly under home are excluded; relative paths and `..` are rejected); an `https://` URL only with `NANOBANANA_ALLOW_HTTPS_SOURCES=true` (no redirects, no private or loopback addresses). Sources must be PNG, JPEG, WebP or GIF, at most 20 MB and 50 megapixels.
 
-- `1:1` - Square (Instagram, profile pictures)
-- `4:3` - Classic photo format
-- `3:4` - Portrait orientation
-- `16:9` - Widescreen (YouTube thumbnails, presentations)
-- `9:16` - Mobile portrait (phone wallpapers, stories)
-- `21:9` - Ultra-wide cinematic
-- `2:3`, `3:2`, `4:5`, `5:4` - Various photo formats
+**Previews**: `thumbnail` inlines a 512px JPEG per image (the default, also via `NANOBANANA_PREVIEW`), `full` the original (falls back to thumbnails above 8 MB in total, with a warning), `none` nothing.
 
-```python
-# Examples for different use cases
-generate_image(
-    prompt="Product showcase for e-commerce",
-    aspect_ratio="3:4",    # Portrait format, good for product pages
-    model_tier="pro"
-)
+**Errors** are tool results with `isError: true` and a JSON body `{"error": {"code", "message", "retryable", "details"}}`. Codes: `invalid_argument`, `unsupported_combination`, `image_not_found`, `image_expired`, `source_not_allowed`, `input_too_large`, `confirmation_required`, `spend_declined`, `budget_exceeded`, `rate_limited`, `model_unavailable`, `safety_blocked`, `upstream_timeout`, `upstream_error`. Gemini 429 and 5xx answers are retried twice with backoff first.
 
-generate_image(
-    prompt="Social media banner for Facebook",
-    aspect_ratio="16:9"    # Landscape banner format
-)
+## Images, handles and storage
+
+Everything lives under `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`):
+
+```text
+~/nanobanana-images/
+  nb2_20261201_103301_…png                    # generated and edited images
+  2026-12-01/103301-a-fox-7K3M9Q.png          # managed copies (output_path, imported sources)
+  .nanobanana/state.db                        # SQLite: handles, metadata, spend ledger, model status
+  .nanobanana/thumbs/img_….jpg                # 512px thumbnails
 ```
 
-**Note**: Aspect ratio works with both Flash and Pro models. For best results with specific aspect ratios at high resolution, use the Pro model with `resolution="4k"`.
+- Each result's `images[].path` is the stored file; `images[].output_file` is the extra copy written to `output_path`.
+- **`output_path`** (local only) must be absolute or start with `~`, end in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` (or in `/` for a directory), and be inside the allowed directories. Existing files are never overwritten; a numbered name is used instead.
+- **Stored copies accumulate.** With `output_path` the server still keeps its own copy in `IMAGE_OUTPUT_DIR` (the handle points at it), so every image takes space twice, and by default nothing expires. Set `NANOBANANA_RETENTION_DAYS` (for example `30`) to delete generated and edited images, their stored copies and handles after that many days (checked at startup and hourly), or remove them with `delete_images`. Files written to `output_path` are never deleted by the server, and imported sources never expire.
+- `delete_images` removes handles and the files the server wrote for them. Files from 0.4.x and copies at `output_path` keep their files; only the handle goes.
+- **Upgrading from 0.4/0.5:** on first start the server gives every image it still finds from the 0.4 records (`images.db`, `temp_images/image_registry.json` inside `IMAGE_OUTPUT_DIR`) a handle of kind `imported`. Files are not moved or deleted.
 
-### 📁 Output Path Control ⭐ NEW!
+## Models and prices
 
-Control where generated images are saved with the `output_path` parameter:
+| Tier | Model | Max resolution | Thinking | Grounding | Extreme ratios | USD per image (1K / 2K / 4K) |
+|---|---|---|:-:|:-:|:-:|---|
+| `nb2` (default) | Gemini 3.1 Flash Image | 4K | yes | yes | yes | 0.067 / 0.101 / 0.151 |
+| `pro` | Gemini 3 Pro Image | 4K | no | yes | no | 0.134 / 0.134 / 0.24 |
+| `flash` | Gemini 2.5 Flash Image | 1K | no | no | no | 0.039 |
 
-**Three modes of operation:**
+- `model_tier="auto"` means the default tier (`nb2`, or `NANOBANANA_MODEL`). It **never** switches to Pro by itself; the keyword-based upgrade of 0.4.x is gone.
+- Each tier has a chain of candidate model IDs (bundled `models.toml`, checked against Google's model and pricing pages on 2026-12-01). If Gemini answers "model not found", the server marks that ID unavailable for an hour and falls back to the next candidate, and the result says so in `model.fallback_from` and `warnings`. No network call happens at startup.
+- Override per tier with `NANOBANANA_NB2_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` (a single ID, no fallback), or merge your own TOML with `NANOBANANA_MODELS_FILE` (same layout; may add tiers, change candidates and prices).
+- `list_models` shows the live state; `list_models(refresh=true)` probes Gemini with free metadata calls and lists image models no tier uses yet (`discovered_unmapped`).
 
-1. **Specific file path** - Save to an exact file location:
+Prices are estimates for the Gemini Developer API paid tier. They drive the spend guard, not Google's bill: set a budget alert in Google Cloud as well.
 
-```python
-generate_image(
-    prompt="A beautiful sunset",
-    output_path="/path/to/sunset.png"  # Exact file location
-)
-```
+## Spend guard
 
-2. **Directory path** - Use auto-generated filename in a specific directory:
+Before any Gemini call the server estimates the cost (price per image × images requested) and checks it against these limits, in one SQLite transaction with the reservation (refunded for images that do not come back):
 
-```python
-generate_image(
-    prompt="Product photo",
-    output_path="/path/to/products/"  # Trailing slash indicates directory
-)
-```
+| Setting | Local default | Remote default | Variable (`0` turns it off) |
+|---|---|---|---|
+| Confirm a call above | $0.50 | $0.50 | `NANOBANANA_CONFIRM_ABOVE_USD` |
+| Daily hard limit | $10 | $5 per caller | `NANOBANANA_DAILY_BUDGET_USD` |
+| Daily hard limit, all callers | — | $10 | `NANOBANANA_GLOBAL_DAILY_BUDGET_USD` (remote only) |
+| Monthly hard limit | off | $50, all callers | `NANOBANANA_MONTHLY_BUDGET_USD` |
+| Generation calls per minute | 10 | 10 per caller | `NANOBANANA_RATE_LIMIT_PER_MINUTE` |
 
-3. **Default location** - Uses IMAGE_OUTPUT_DIR or ~/nanobanana-images:
+Days and months follow `NANOBANANA_BUDGET_TZ` (an IANA name such as `Asia/Shanghai`; default the machine's local zone). A value that is not a number ≥ 0 stops the server at startup.
 
-```python
-generate_image(
-    prompt="Random image"
-    # output_path defaults to None
-)
-```
+**Confirmation** is asked when the estimate is above the threshold, when the call first takes the day past 80% of the daily limit, or when the call's `approved_cost_usd` is below the estimate. How it is asked depends on the client:
 
-**Multiple images (n > 1):**
-When generating multiple images with a file path, images are automatically numbered:
+| Client | What happens |
+|---|---|
+| 2026-07-28 protocol, declares elicitation | The server returns an input request (MRTR); the client shows a yes/no form and retries with the answer |
+| Older protocol over STDIO, declares elicitation | The server sends an elicitation request; same effect |
+| Running as an MCP Task | The task waits in `input_required`; the client answers through `tasks/update` |
+| No elicitation (or older protocol over stateless HTTP) | The call fails with `confirmation_required` and the estimate. The agent asks the user and retries with `approved_cost_usd` ≥ the estimate |
+| Declares MCP Tasks but not elicitation | The call runs inline (never as a task), so a needed confirmation is the immediate `confirmation_required` above rather than a task waiting on a question nobody can answer. Such clients get no task-level reconnect protection |
 
-- First image: `/path/to/image.png`
-- Second image: `/path/to/image_2.png`
-- Third image: `/path/to/image_3.png`
+Nothing is sent to Gemini before the answer. A declined confirmation is `spend_declined`. A hard limit is `budget_exceeded` and no argument, `approved_cost_usd` included, lifts it. `approved_cost_usd` is filled in by the model, so it is a convenience, not a security boundary; the hard limits are.
 
-**Precedence Rules:**
+Each result's `cost` block reports `estimated_usd` (what was booked), `confirmed`, and `budget_remaining_usd` (what is left of the tightest daily limit).
 
-1. `output_path` parameter (if provided) - highest priority
-2. `IMAGE_OUTPUT_DIR` environment variable
-3. `~/nanobanana-images` (default fallback)
+## Long calls: MCP Tasks and progress
 
-`IMAGE_OUTPUT_DIR` is used only when `output_path` is omitted. A relative `output_path` such as `images/sunset.png` is resolved from the server process working directory, not from `IMAGE_OUTPUT_DIR`. `~/...` expands to the home directory. A trailing slash selects directory mode even when that directory does not exist yet (`outputs/`), and the server creates it and generates the filename.
-
-```python
-# Save to specific location with Pro model
-generate_image(
-    prompt="Professional headshot",
-    model_tier="pro",
-    output_path="/Users/me/photos/headshot.png"
-)
-
-# Save multiple images to a directory
-generate_image(
-    prompt="Product variations",
-    n=4,
-    output_path="/path/to/products/"  # Each gets unique filename
-)
-```
-
-## ⚙️ Environment Variables
-
-Configuration options:
+Calls predicted to be slow (`n` > 1, `2k` or `4k`, the `pro` tier, or `thinking_level="high"`) can run as [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) so a dropped connection does not lose (or re-bill) a generation. This needs the optional extra:
 
 ```bash
-# Authentication (Required)
-# Method 1: API Key
-GEMINI_API_KEY=your-gemini-api-key-here
-
-# Method 2: Vertex AI (Google Cloud)
-NANOBANANA_AUTH_METHOD=vertex_ai
-GCP_PROJECT_ID=your-project-id
-GCP_REGION=global  # Required for gemini-3-pro-image-preview and NB2; use "us-central1" only for legacy 2.5 Flash Image
-
-# Model Selection (optional)
-NANOBANANA_MODEL=auto  # Options: flash, nb2, pro, auto (default: auto → nb2)
-
-# Model ID Overrides (optional — override defaults if Google renames or deprecates model IDs)
-# NANOBANANA_NB2_MODEL=gemini-3.1-flash-image-preview
-# NANOBANANA_PRO_MODEL=gemini-3-pro-image-preview
-# NANOBANANA_FLASH_MODEL=gemini-2.5-flash-image
-
-# Optional
-IMAGE_OUTPUT_DIR=/path/to/image/directory  # Default: ~/nanobanana-images
-GEMINI_BASE_URL=https://custom-api.example.com  # Custom API endpoint (for proxies/gateways)
-LOG_LEVEL=INFO                             # DEBUG, INFO, WARNING, ERROR
-LOG_FORMAT=standard                        # standard, json, detailed
+uvx --from 'nanobanana-mcp-server[tasks]@latest' nanobanana-mcp-server
 ```
 
-## 🐛 Troubleshooting
+| | Behaviour |
+|---|---|
+| `[tasks]` installed, `NANOBANANA_TASKS=auto` (default) | Slow calls from 2026-07-28 clients that declare the tasks extension **and** elicitation become tasks (poll every 2 s, 15-minute TTL, in-memory: a restart loses running tasks). Fast calls stay inline |
+| Extra not installed, or `NANOBANANA_TASKS=off` | Every call runs inline, exactly as without Tasks |
+| Older-protocol clients, clients without the extension, `NANOBANANA_COMPAT=0.4` | Always inline |
 
-### Common Issues
+Inline calls send a progress notification when each image starts and finishes (`Generating image 2 of 4`), which keeps clients from timing out. Cancelling a call or task stops images that have not started yet and refunds the reservation. Without Tasks a dropped connection means the client resends and the images are generated, and paid for, again.
 
-**"GEMINI_API_KEY not set"**
+## HTTP transport
 
-- Add your API key to the MCP server configuration in your client
-- Get a free API key at [Google AI Studio](https://makersuite.google.com/app/apikey)
+`FASTMCP_TRANSPORT=http` serves Streamable HTTP on `FASTMCP_HOST:FASTMCP_PORT/mcp` (default `127.0.0.1:9000`), stateless, for both protocol generations.
 
-**"Server failed to start"**
+> [!WARNING]
+> In 0.6 HTTP selects the **remote** profile by default (no file paths, no `output_path`, results carry no server paths, remote budget defaults) but has **no authentication yet**: anyone who can reach the port can spend your Gemini budget. Keep it on the loopback address or a private network you control. Token authentication and per-caller isolation arrive in 1.0. For HTTP on your own machine with the local features, set `NANOBANANA_PROFILE=local`.
 
-- Ensure you're using the latest version: `uvx nanobanana-mcp-server@latest`
-- Check that your client supports MCP (Claude Desktop 0.10.0+)
+## Environment variables
 
-**"Permission denied" errors**
+| Variable | Default | Meaning |
+|---|---|---|
+| `GEMINI_API_KEY` / `GOOGLE_API_KEY` | — | Gemini API key |
+| `NANOBANANA_AUTH_METHOD` | `auto` | `api_key`, `vertex_ai` or `auto` |
+| `GCP_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` | — | Vertex AI project |
+| `GCP_REGION` / `GOOGLE_CLOUD_LOCATION` | `global` | Vertex AI region |
+| `GEMINI_BASE_URL` | — | Custom API endpoint (API-key auth; proxies, gateways) |
+| `NANOBANANA_MODEL` | `auto` (= `nb2`) | Tier that `model_tier="auto"` means |
+| `NANOBANANA_NB2_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` | — | Pin one model ID for a tier (no fallback) |
+| `NANOBANANA_MODELS_FILE` | — | TOML merged over the bundled model registry |
+| `IMAGE_OUTPUT_DIR` | `~/nanobanana-images` | Image store |
+| `NANOBANANA_RETENTION_DAYS` | `0` (never) | Delete generated/edited images and their handles after N days |
+| `NANOBANANA_PREVIEW` | `thumbnail` | Default of `preview` |
+| `RETURN_FULL_IMAGE` | `false` | Deprecated: `true` means `NANOBANANA_PREVIEW=full`. Removed in 1.0 |
+| `NANOBANANA_ALLOWED_DIRS` | home, cwd, temp | Directories for file sources and `output_path` (`:`-separated; `IMAGE_OUTPUT_DIR` is always included) |
+| `NANOBANANA_ALLOW_HTTPS_SOURCES` | `false` | Accept `https://` URLs as sources |
+| `NANOBANANA_CONFIRM_ABOVE_USD` | `0.5` | Spend guard, see above |
+| `NANOBANANA_DAILY_BUDGET_USD` | `10` (remote `5`) | 〃 |
+| `NANOBANANA_MONTHLY_BUDGET_USD` | `0` (remote `50`) | 〃 |
+| `NANOBANANA_GLOBAL_DAILY_BUDGET_USD` | `10` | 〃 (remote only) |
+| `NANOBANANA_RATE_LIMIT_PER_MINUTE` | `10` | 〃 |
+| `NANOBANANA_BUDGET_TZ` | local zone | 〃 |
+| `NANOBANANA_TASKS` | `auto` | `auto` or `off`; Tasks also need the `[tasks]` extra |
+| `NANOBANANA_COMPAT` | — | `0.4` serves the 0.4 tool surface (local profile only). Removed in 1.0 |
+| `NANOBANANA_PROFILE` | by transport | `local` (STDIO default) or `remote` (HTTP default) |
+| `FASTMCP_TRANSPORT` | `stdio` | `stdio` or `http` |
+| `FASTMCP_HOST`, `FASTMCP_PORT` | `127.0.0.1`, `9000` | HTTP bind address |
+| `FASTMCP_MASK_ERRORS` | `false` | Hide internal error details from clients |
+| `LOG_LEVEL`, `LOG_FORMAT` | `INFO`, `standard` | Logging (`json`, `detailed` also available); logs always go to stderr |
 
-- The server creates images in `~/nanobanana-images` by default
-- Ensure write permissions to your home directory
+When running from a source checkout, a `.env` file in the repository root is read too (see `.env.example`); with `uvx` or `pip`, set variables in the client's `env` block. `nanobanana-mcp-server --help` prints a short version of this table.
 
-**"Failed to build cryptography" on Intel Mac (x86_64)**
+## Troubleshooting
 
-- `cryptography` 49+ no longer publishes Intel Mac wheels, so older releases of this server try to compile it from source
-- Workaround: `uvx --with "cryptography<49" nanobanana-mcp-server`
+- **"No valid authentication configuration found"**: set `GEMINI_API_KEY` in the server's `env` block, or configure Vertex AI.
+- **`source_not_allowed` for a file**: use an absolute path; if the file is outside your home directory and the server's working directory, add its folder to `NANOBANANA_ALLOWED_DIRS`.
+- **`confirmation_required` on every bigger call**: your client cannot show confirmations. Approve in chat (the agent retries with `approved_cost_usd`), or raise `NANOBANANA_CONFIRM_ABOVE_USD`.
+- **`budget_exceeded`**: the daily or monthly limit is reached; it resets at the next day or month in `NANOBANANA_BUDGET_TZ`, or raise the limit.
+- **`model_unavailable`**: Google renamed or withdrew a model. Run `list_models` with `refresh` true; pin a working ID with `NANOBANANA_*_MODEL` or update with `NANOBANANA_MODELS_FILE`.
+- **The image folder keeps growing**: set `NANOBANANA_RETENTION_DAYS`, or ask the agent to `delete_images` (see Storage).
+- **Intel Mac: "Failed to build cryptography"**: fixed since 0.4.7; for older versions use `uvx --with "cryptography<49" nanobanana-mcp-server`.
 
-### Development Setup
-
-For local development:
+## Development
 
 ```bash
-# Clone repository
 git clone https://github.com/zhongweili/nanobanana-mcp-server.git
 cd nanobanana-mcp-server
-
-# Install with uv
-uv sync
-
-# Set environment
-export GEMINI_API_KEY=your-api-key-here
-
-# Run locally
-uv run python -m nanobanana_mcp_server.server
+uv sync --extra test                 # add --extra tasks to test MCP Tasks
+uv run pytest                        # no test calls Gemini
+uv run pytest tests/contract/        # tools/list snapshot, both protocol eras, STDIO stdout purity
+NANOBANANA_COMPAT=0.4 uv run pytest tests/compat/
+uv run ruff check nanobanana_mcp_server tests
+uv run python -m nanobanana_mcp_server.server   # needs GEMINI_API_KEY
 ```
 
-## 📄 License
+STDIO's stdout carries JSON-RPC only: never print to stdout, log through `logging` (stderr). Release steps are in [docs/RELEASING.md](docs/RELEASING.md); the change history is in [CHANGELOG.md](CHANGELOG.md).
 
-MIT License - see [LICENSE](LICENSE) for details.
+## License
 
-## 🆘 Support
+MIT, see [LICENSE](LICENSE).
 
-- **Issues**: [GitHub Issues](https://github.com/zhongweili/nanobanana-mcp-server/issues)
-- **Discussions**: [GitHub Discussions](https://github.com/zhongweili/nanobanana-mcp-server/discussions)
+## Support
+
+- Issues: [GitHub Issues](https://github.com/zhongweili/nanobanana-mcp-server/issues)
+- Discussions: [GitHub Discussions](https://github.com/zhongweili/nanobanana-mcp-server/discussions)

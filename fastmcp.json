@@ -17,7 +17,7 @@
   },
   "server": {
     "name": "nanobanana-mcp-server",
-    "version": "0.5.0",
+    "version": "0.6.0",
     "description": "AI image generation with Gemini 3.1 Flash Image (Nano Banana 2, default), Gemini 3 Pro Image, and Gemini 2.5 Flash Image",
     "entrypoint": "nanobanana_mcp_server.server:create_app",
     "dependencies": [
@@ -62,7 +62,7 @@
       "NANOBANANA_MODEL": {
         "required": false,
         "default": "auto",
-        "description": "Default model tier (auto, nb2, pro, flash)"
+        "description": "Tier that model_tier=auto means (nb2, pro, flash; auto = the registry default, nb2)"
       },
       "NANOBANANA_NB2_MODEL": {
         "required": false,
@@ -80,10 +80,75 @@
         "required": false,
         "description": "Directory for generated images (default: ~/nanobanana-images)"
       },
+      "NANOBANANA_RETENTION_DAYS": {
+        "required": false,
+        "default": "0",
+        "description": "Delete stored images and their handles after this many days; 0 or unset keeps them forever. output_path copies are never deleted"
+      },
+      "NANOBANANA_PREVIEW": {
+        "required": false,
+        "default": "thumbnail",
+        "description": "Default of the preview argument (thumbnail, full, none)"
+      },
+      "NANOBANANA_ALLOWED_DIRS": {
+        "required": false,
+        "description": "Directories (os.pathsep-separated) that file sources and output_path may use; default: home, working directory, temp dir and IMAGE_OUTPUT_DIR"
+      },
+      "NANOBANANA_ALLOW_HTTPS_SOURCES": {
+        "required": false,
+        "default": "false",
+        "description": "Accept https:// URLs as image sources"
+      },
+      "NANOBANANA_MODELS_FILE": {
+        "required": false,
+        "description": "TOML file merged over the bundled model registry (models.toml)"
+      },
+      "NANOBANANA_CONFIRM_ABOVE_USD": {
+        "required": false,
+        "default": "0.5",
+        "description": "Ask for confirmation when a call's estimated cost is above this; 0 turns it off"
+      },
+      "NANOBANANA_DAILY_BUDGET_USD": {
+        "required": false,
+        "default": "10",
+        "description": "Daily hard limit on estimated spend (per caller; remote default 5); 0 turns it off"
+      },
+      "NANOBANANA_MONTHLY_BUDGET_USD": {
+        "required": false,
+        "default": "0",
+        "description": "Monthly hard limit on estimated spend (remote default 50, global); 0 turns it off"
+      },
+      "NANOBANANA_GLOBAL_DAILY_BUDGET_USD": {
+        "required": false,
+        "default": "10",
+        "description": "Remote profile only: daily hard limit for all callers together"
+      },
+      "NANOBANANA_RATE_LIMIT_PER_MINUTE": {
+        "required": false,
+        "default": "10",
+        "description": "generate_image/edit_image calls per caller per minute; 0 turns it off"
+      },
+      "NANOBANANA_BUDGET_TZ": {
+        "required": false,
+        "description": "IANA time zone for the daily and monthly windows; default the machine's local zone"
+      },
+      "NANOBANANA_TASKS": {
+        "required": false,
+        "default": "auto",
+        "description": "auto runs slow generate_image/edit_image calls as MCP Tasks when the [tasks] extra is installed; off never does"
+      },
+      "NANOBANANA_COMPAT": {
+        "required": false,
+        "description": "0.4 serves the 0.4 tool surface (generate_image with 16 parameters, upload_file, show_output_stats); removed in 1.0"
+      },
+      "NANOBANANA_PROFILE": {
+        "required": false,
+        "description": "local or remote; unset: local for stdio, remote for http"
+      },
       "RETURN_FULL_IMAGE": {
         "required": false,
         "default": "false",
-        "description": "Return full-resolution images instead of thumbnails"
+        "description": "Deprecated (removed in 1.0): true means NANOBANANA_PREVIEW=full"
       },
       "LOG_LEVEL": {
         "required": false,

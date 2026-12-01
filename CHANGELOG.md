@@ -5,6 +5,47 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.6.0] - 2026-12-01
+
+**Breaking: new tool surface.** Agents that read `tools/list` adapt by themselves; anything that hard-codes 0.4/0.5 tool or parameter names needs updating. See [docs/MIGRATION-0.6.md](docs/MIGRATION-0.6.md). `NANOBANANA_COMPAT=0.4` serves the old tools on the new engine until 1.0.0, and `uvx nanobanana-mcp-server@0.5` pins the previous release. Environment variables and the default image folder are unchanged.
+
+### Added
+- **Five typed tools**: `generate_image` (generation only), `edit_image` (new; never modifies the original), `list_images`, `delete_images` (dry run by default) and `list_models`. Tier, resolution, aspect ratio, thinking level and preview are enums; invalid values and unsupported combinations are errors (`invalid_argument`, `unsupported_combination`) instead of silent fallbacks.
+- **`image_id` handles**: every result image gets an opaque `img_…` handle that later calls accept as `image` or in `reference_images`. Handles, metadata, the spend ledger and model status live in SQLite (`IMAGE_OUTPUT_DIR/.nanobanana/state.db`); nothing is kept in process memory between calls. Local file paths and, with `NANOBANANA_ALLOW_HTTPS_SOURCES=true`, `https://` URLs are imported on first use.
+- **Resources**: `nanobanana://images/{image_id}`, `/thumbnail` (512px JPEG), `/meta`, and `nanobanana://models`.
+- **Structured results**: a short text summary, a `resource_link` per image, an inline preview (`preview`: `thumbnail`, `full` or `none`; default `NANOBANANA_PREVIEW`), and `structuredContent` declared as each tool's `outputSchema`. Tool errors carry `{"error": {"code", "message", "retryable", "details"}}`.
+- **Model registry** (`models.toml`): candidate model IDs per tier, capabilities and prices (checked against Google's pages on 2026-12-01). A "model not found" answer falls back to the next candidate and says so in `model.fallback_from`. `NANOBANANA_MODELS_FILE` merges your own registry; `list_models(refresh=true)` probes Gemini and lists unmapped image models.
+- **Spend guard**: costs are estimated before Gemini is called. Confirmation above $0.50 per call or on first crossing 80% of the daily limit (MRTR, elicitation, a task's `input_required`, or the `confirmation_required` error plus `approved_cost_usd` for clients without dialogs); hard daily/monthly limits (`budget_exceeded`, local default $10/day, monthly off); 10 generation calls per minute. Variables: `NANOBANANA_CONFIRM_ABOVE_USD`, `NANOBANANA_DAILY_BUDGET_USD`, `NANOBANANA_MONTHLY_BUDGET_USD`, `NANOBANANA_GLOBAL_DAILY_BUDGET_USD`, `NANOBANANA_RATE_LIMIT_PER_MINUTE`, `NANOBANANA_BUDGET_TZ`.
+- **MCP Tasks** (optional `[tasks]` extra, `NANOBANANA_TASKS=auto|off`): slow calls (`n` > 1, 2K/4K, Pro, `thinking_level="high"`) run as tasks for 2026-07-28 clients that declare the tasks extension and elicitation; everything else runs inline. Clients that declare Tasks without elicitation always run inline.
+- **Progress notifications** as each image starts and finishes; several images are generated concurrently; cancelling stops images that have not started and refunds the reservation.
+- **Retention**: `NANOBANANA_RETENTION_DAYS` deletes generated and edited images and their handles after N days (default: never), checked at startup and hourly.
+- **Companion Skill** `skills/nanobanana-images/` (usage, error handling, prompt templates, recipes), shipped in the wheel; `nanobanana-mcp-server --skill-path` prints where.
+- **Command line**: `--help` and `--version` work without any configuration.
+- **0.4 data import**: on first start, images still listed in `images.db` and `temp_images/image_registry.json` inside `IMAGE_OUTPUT_DIR` get handles of kind `imported`. Files are not moved or deleted.
+- `NANOBANANA_PROFILE` (`local`/`remote`), `NANOBANANA_ALLOWED_DIRS`, `NANOBANANA_COMPAT`.
+
+### Changed
+- `model_tier="auto"` is always the default tier (`nb2` or `NANOBANANA_MODEL`); the keyword-based upgrade to Pro is gone.
+- `enable_grounding` defaults to `false` and, when true, really attaches Google Search (`nb2`, `pro`).
+- `resolution` takes `1k`, `2k`, `4k` (default `1k`; 0.4's `high` was 1K).
+- `output_path` must be absolute or `~`, without `..`, inside the allowed directories; existing files are never overwritten (a numbered name is returned in `images[].output_file`). The server also keeps its own copy in `IMAGE_OUTPUT_DIR`, so the handle stays valid; without retention these copies accumulate.
+- File sources must be inside the allowed directories, at most 20 MB and 50 megapixels, and must open as PNG, JPEG, WebP or GIF.
+- Gemini 429 and 5xx answers are retried twice with backoff; safety blocks are reported as `safety_blocked`.
+- `FASTMCP_TRANSPORT=http` selects the remote profile (no file paths, no `output_path`) unless `NANOBANANA_PROFILE=local`. HTTP has no authentication in 0.6; keep it on loopback or a private network.
+- Prompts are sent as written (no automatic expansion for Pro).
+
+### Removed
+- Tools `upload_file`, `show_output_stats`, `maintenance`; `generate_image`'s `mode`, `file_id`, `input_image_path_1/2/3`, `system_instruction`, `return_full_image`.
+- The six MCP prompts (now in the companion Skill), the resources `gemini://files/{name}`, `progress://operations/…`, `nano-banana://prompt-templates`, and all use of the Gemini Files API.
+- Outdated design documents under `docs/`.
+
+### Deprecated
+- `RETURN_FULL_IMAGE` (use `NANOBANANA_PREVIEW=full`) and `NANOBANANA_COMPAT`; both are removed in 1.0.0.
+
+### Fixed
+- `mypy` passes on `tasks.py` with or without the `[tasks]` extra; removed an unused helper.
+- A test that failed when the random temporary directory name contained `_2`.
+
 ## [0.5.0] - 2026-11-30
 
 Tool names, parameters and results are unchanged from 0.4.8. 0.6.0 will change the tool surface; this release warns about the parts that go away.

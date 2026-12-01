@@ -1,0 +1,130 @@
+# Recipes
+
+Call sequences for common jobs. Handles in the examples (`img_…`) stand for the
+`image_id` values your own results return.
+
+## Explore, then refine
+
+1. Draft several options cheaply:
+
+   ```
+   generate_image(prompt="Hero illustration for a gardening app: a child watering a giant sunflower, flat vector style, soft greens and yellows", n=4, aspect_ratio="16:9")
+   ```
+
+   Four `nb2` images at `1k` cost about $0.27, below the default confirmation
+   threshold. Look at the thumbnails and ask the user which one to keep.
+
+2. Refine the chosen one with small edits, one change per call:
+
+   ```
+   edit_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", instruction="Make the sunflower slightly smaller and move it to the right third; keep the child and the colours unchanged")
+   ```
+
+3. Render the final version at full size and save it into the project:
+
+   ```
+   edit_image(image="img_2B8D4F6H8J0K2M4N6P8Q0R2S4T", instruction="Keep everything exactly as it is; render at higher resolution with clean edges", resolution="4k", output_path="~/projects/garden-app/assets/hero.png")
+   ```
+
+   Report `images[].output_file` to the user: if `assets/hero.png` already
+   existed, the copy got a numbered name.
+
+## Iterative editing with branches
+
+Each edit returns a new handle and leaves its input untouched, so the history is a
+tree. Keep a short list of the handles and what each one is ("v1 original",
+"v2 stormy sky", "v3 stormy sky + rain"). To try a different direction, edit an
+older handle instead of the newest one. If the list is lost, `list_images` shows
+recent images newest first, with `kind` set to `edited` for edits.
+
+## Put an object into a scene
+
+```
+edit_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", reference_images=["img_2B8D4F6H8J0K2M4N6P8Q0R2S4T"], instruction="Place the backpack from the second image on the bench in the first image, at the same scale as the person sitting there, matching the afternoon light and shadows")
+```
+
+The scene is `image`; the object comes in through `reference_images`. Describe
+size, position and lighting, since the model has to blend two photos.
+
+## Compose a new image from several references
+
+```
+generate_image(prompt="A product banner: the sneaker from the first image standing on the rock from the second image, against the sky of the third image. Photorealistic, low angle, dramatic light.", reference_images=["img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", "img_2B8D4F6H8J0K2M4N6P8Q0R2S4T", "img_4D6F8H0J2K4M6N8P0Q2R4S6T8V"], aspect_ratio="21:9", model_tier="pro")
+```
+
+Up to 3 references. Several references with a demanding layout is where `pro`
+pays off; tell the user it costs more.
+
+## Style transfer from the user's own file
+
+On a local server a file path works as a source directly:
+
+```
+edit_image(image="~/Pictures/street.jpg", reference_images=["~/Pictures/van-gogh-sample.jpg"], instruction="Repaint the first image in the style of the second image; keep the composition and the people")
+```
+
+The result's `inputs` list gives each imported file its handle; use those handles
+for follow-up edits instead of the paths.
+
+## Poster or slide with text
+
+1. Write the exact text in the prompt, in quotes, with its place and typeface.
+2. Use `nb2` with `thinking_level` `high` first; switch to `pro` if letters come out
+   wrong.
+3. Look at the result with `preview` `full` to check the spelling, then edit
+   only the faulty part ("Correct the word 'Festval' to 'Festival'; change nothing else").
+
+```
+generate_image(prompt="A concert poster in a 1970s psychedelic style. Large wavy lettering at the top reads \"SUMMER FESTIVAL\". Below it, smaller text reads \"12-14 July, Riverside Park\". Orange, magenta and teal.", aspect_ratio="2:3", resolution="2k", thinking_level="high", preview="full")
+```
+
+## Facts from the real world
+
+For a recognisable real place, product or event, turn on search grounding:
+
+```
+generate_image(prompt="An isometric illustration of the current skyline of Singapore's Marina Bay at night", enable_grounding=true)
+```
+
+Grounding works on `nb2` and `pro` and may add latency and cost on Google's side.
+
+## A matching set of assets
+
+Generate the first asset, then pass its handle as a reference for each of the
+others so they share style and palette:
+
+```
+generate_image(prompt="Icon of a calendar in the same style, colours and line weight as the reference image", reference_images=["img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A"], aspect_ratio="1:1", output_path="~/projects/shop/assets/icons/")
+```
+
+An `output_path` ending in `/` is a directory; the server picks the file name.
+
+## Large batches without flooding the conversation
+
+Inline thumbnails cost context. For many images the agent does not need to see,
+use `preview` `none` and work from `images[].path` or `output_file`:
+
+```
+generate_image(prompt="Seamless tileable texture of mossy cobblestones, top-down, even lighting", n=4, preview="none", output_path="~/projects/game/textures/")
+```
+
+## Check the models before a big job
+
+```
+list_models(refresh=true)
+```
+
+`refresh` probes Gemini (free metadata calls) and shows which model ID each tier
+will use, its status and the price per image. Without it, the last known status is
+shown with no network call.
+
+## Clean up
+
+```
+list_images(limit=50)
+delete_images(older_than_days=14)
+delete_images(older_than_days=14, dry_run=false)
+```
+
+The first `delete_images` call only reports. Show the user what would go and how
+many bytes it frees; run the second only when they agree.

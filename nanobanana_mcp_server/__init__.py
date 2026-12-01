@@ -1,14 +1,15 @@
 """
-Nano Banana MCP Server - AI-powered image generation and editing via Gemini 2.5 Flash Image.
+Nano Banana MCP Server - image generation and editing with Google's Gemini image models.
 
-A production-ready Model Context Protocol server built with FastMCP.
+A Model Context Protocol server built with FastMCP.
 """
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __author__ = "Nano Banana Team"
 __email__ = "team@nanobanana.dev"
 __description__ = (
-    "A production-ready MCP server for AI-powered image generation using Gemini 2.5 Flash Image"
+    "MCP server for image generation and editing with Gemini 3.1 Flash Image (Nano Banana 2), "
+    "Gemini 3 Pro Image and Gemini 2.5 Flash Image"
 )
 
 from .server import create_app, create_wrapper_app, main
