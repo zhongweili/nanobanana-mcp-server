@@ -134,8 +134,7 @@ class TestResolveOutputPath:
         with TemporaryDirectory() as tmpdir:
             output = os.path.join(tmpdir, "image.png")
             result = resolve_output_path(output, "/default", "gen.png", image_index=1)
-            assert result.endswith("image.png")
-            assert "_2" not in result
+            assert os.path.basename(result) == "image.png"
 
     def test_multiple_images_second_index(self):
         """Second image (index 2) appends _2 to filename."""

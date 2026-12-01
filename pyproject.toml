@@ -209,6 +209,8 @@ module = [
     "google.*",
     "fastmcp.*",
     "PIL.*",
+    # Optional [tasks] extra: absent unless installed with --extra tasks.
+    "fastmcp_tasks.*",
 ]
 ignore_missing_imports = true
 

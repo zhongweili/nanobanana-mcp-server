@@ -69,11 +69,6 @@ def tasks_installed() -> bool:
     return importlib.util.find_spec("fastmcp_tasks") is not None
 
 
-def tasks_enabled(mode: str) -> bool:
-    """``NANOBANANA_TASKS=auto`` and the extra is installed."""
-    return mode == "auto" and tasks_installed()
-
-
 def task_config() -> TaskConfig:
     """The ``task=`` of ``generate_image`` and ``edit_image``: tasks optional, 2 s polls."""
     return TaskConfig(mode="optional", poll_interval=POLL_INTERVAL)
@@ -153,6 +148,5 @@ __all__ = [
     "is_slow_call",
     "selective_tasks",
     "task_config",
-    "tasks_enabled",
     "tasks_installed",
 ]
