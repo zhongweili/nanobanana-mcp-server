@@ -90,6 +90,11 @@ def initialize_services(server_config: ServerConfig, gemini_config: GeminiConfig
 
     # Handle store. A failure here must not stop image generation: results then
     # carry image_id/uri = None and the image resources answer "not found".
+    if _image_store_service is not None:
+        try:
+            _image_store_service.close()
+        except Exception as e:
+            logging.getLogger(__name__).warning(f"Closing the previous image store failed: {e}")
     _image_store_service = None
     try:
         _image_store_service = ImageStore.open(out_dir, retention_days=retention_days_from_env())

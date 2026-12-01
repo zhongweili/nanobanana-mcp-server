@@ -7,8 +7,10 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 import io
+import os
 import sqlite3
 import threading
+import time
 from typing import TYPE_CHECKING
 
 from PIL import Image as PILImage
@@ -194,14 +196,17 @@ def test_register_file_inside_root_is_relative_and_not_moved(root: Path, clock: 
     assert s.read_image(rec.image_id) == (f.read_bytes(), "image/png")
 
 
-def test_register_file_outside_root_keeps_absolute_key(tmp_path: Path, root: Path) -> None:
+def test_register_file_outside_root_is_refused(tmp_path: Path, root: Path) -> None:
     s = ImageStore(root)
     outside = tmp_path / "elsewhere" / "copy.png"
     outside.parent.mkdir()
     outside.write_bytes(png())
-    rec = s.register_file(outside)
-    assert rec.storage_key == str(outside.resolve())
-    assert s.read_image(rec.image_id) is not None
+    with pytest.raises(PathEscapeError):
+        s.register_file(outside)
+    (root / "in.png").symlink_to(outside)  # a link inside the root does not help
+    with pytest.raises(PathEscapeError):
+        s.register_file(root / "in.png")
+    assert s.state.all_images() == []
 
 
 def test_register_file_rejects_non_images(root: Path) -> None:
@@ -310,7 +315,8 @@ def test_expiry_never_deletes_external_files(tmp_path: Path, root: Path, clock: 
     s = ImageStore(root, retention_days=1, clock=clock)
     outside = tmp_path / "output_path_copy.png"
     outside.write_bytes(png())
-    rec = s.register_file(outside)
+    rec = s.store_bytes(png())
+    _tamper(s, rec.image_id, storage_key=str(outside), thumb_key=str(outside))
     clock.now = T0 + timedelta(days=2)
     assert s.purge_expired() == 1
     assert s.state.get_image(rec.image_id) is None
@@ -387,6 +393,8 @@ def test_startup_cleans_own_orphans_only(tmp_path: Path, root: Path) -> None:
     orphan_thumb.write_bytes(b"x")
     stale_tmp = root / ".nanobanana" / "tmp" / "abc.part"
     stale_tmp.write_bytes(b"x")
+    old = time.time() - 3600
+    os.utime(stale_tmp, (old, old))
     outside_target = tmp_path / "precious.jpg"
     outside_target.write_bytes(b"precious")
     (thumbs / "link.jpg").symlink_to(outside_target)
@@ -433,3 +441,214 @@ def test_meta_shape(root: Path, clock: Clock) -> None:
     assert meta["sha256"] == rec.sha256
     assert meta["download_url"] is None
     assert s.meta("img_" + "0" * 26) is None
+
+
+# --- R-T-P11-004-L1c boundaries ------------------------------------------------------
+
+
+def _tamper(s: ImageStore, image_id: str, **cols: object) -> None:
+    """Rewrite columns of a row directly, as a corrupted or hostile state.db would."""
+    sets = ", ".join(f"{k} = ?" for k in cols)
+    with s.state.lock:
+        s.state._conn.execute(
+            f"UPDATE images SET {sets} WHERE image_id = ?", (*cols.values(), image_id)
+        )
+
+
+def test_absolute_storage_key_in_db_is_not_read(tmp_path: Path, root: Path) -> None:
+    s = ImageStore(root)
+    secret = tmp_path / "secret.png"
+    secret.write_bytes(png(color=(1, 1, 1)))
+    rec = s.store_bytes(png())
+    _tamper(s, rec.image_id, storage_key=str(secret))
+    assert s.read_image(rec.image_id) is None
+    assert s.meta(rec.image_id) is None
+    assert s.blobs.exists(str(secret)) is False
+    with pytest.raises(PathEscapeError):
+        s.blobs.path_for_read(str(secret))
+
+
+@pytest.mark.parametrize("which", ["absolute", "user_original", "state_db"])
+def test_thumb_key_outside_thumbs_is_neither_read_nor_deleted(
+    tmp_path: Path, root: Path, which: str
+) -> None:
+    s = ImageStore(root)
+    rec = s.store_bytes(png((300, 200)))
+    user = s.store_bytes(png((5, 5)), prompt="user original")
+    target = {
+        "absolute": tmp_path / "abs.jpg",
+        "user_original": root / user.storage_key,
+        "state_db": root / ".nanobanana" / "state.db",
+    }[which]
+    if which == "absolute":
+        target.write_bytes(b"not a thumbnail")
+    before = target.read_bytes()
+    key = str(target) if which == "absolute" else target.relative_to(root).as_posix()
+    _tamper(s, rec.image_id, thumb_key=key)
+
+    thumb = s.read_thumbnail(rec.image_id)  # regenerated, not the tampered file
+    assert thumb is not None and thumb != before
+    assert s.state.get_image(rec.image_id).thumb_key == f".nanobanana/thumbs/{rec.image_id}.jpg"
+
+    _tamper(s, rec.image_id, thumb_key=key)
+    assert s.blobs.delete_thumb(key) is False
+    s._delete_record(s.state.get_image(rec.image_id))  # type: ignore[arg-type]
+    assert target.is_file()
+    if which != "state_db":
+        assert target.read_bytes() == before
+
+
+def test_check_consistency_does_not_delete_tampered_thumb_key(root: Path) -> None:
+    s = ImageStore(root)
+    rec = s.store_bytes(png())
+    user = root / "2026-01-01" / "photo.png"
+    user.parent.mkdir()
+    user.write_bytes(png())
+    _tamper(s, rec.image_id, thumb_key="2026-01-01/photo.png")
+    (root / rec.storage_key).unlink()
+    assert s.check_consistency()["stale_rows"] == 1
+    assert user.is_file()
+
+
+def test_file_swapped_for_outside_symlink_after_register_is_not_read(
+    tmp_path: Path, root: Path
+) -> None:
+    s = ImageStore(root)
+    rec = s.store_bytes(png())
+    secret = tmp_path / "passwd"
+    secret.write_text("root:x:0:0")
+    path = root / rec.storage_key
+    path.unlink()
+    path.symlink_to(secret)
+    assert s.read_image(rec.image_id) is None
+    assert s.read_thumbnail(rec.image_id) is None
+    assert s.meta(rec.image_id) is None
+
+
+def test_delete_refuses_intermediate_directory_symlink(root: Path) -> None:
+    s = ImageStore(root)
+    precious = root / "precious"
+    precious.mkdir()
+    keep = precious / "keep.png"
+    keep.write_bytes(png())
+    (root / "alias_dir").symlink_to(precious)
+    assert s.blobs.delete("alias_dir/keep.png") is False
+    assert keep.is_file()
+    assert s.blobs.delete("precious/keep.png") is True  # the real path still works
+    assert not keep.exists()
+
+
+@pytest.mark.parametrize("name", ["state.db", "state.db-wal", "state.db-shm"])
+def test_delete_never_removes_state_db(root: Path, name: str) -> None:
+    s = ImageStore(root)
+    s.store_bytes(png())
+    f = root / ".nanobanana" / name
+    if not f.exists():
+        f.write_bytes(b"x")
+    assert s.blobs.delete(f".nanobanana/{name}") is False
+    assert f.exists()
+
+
+def test_only_stale_part_files_are_cleaned(root: Path) -> None:
+    s = ImageStore(root)
+    tmp = root / ".nanobanana" / "tmp"
+    fresh = tmp / "fresh.part"
+    fresh.write_bytes(b"x")
+    stale = tmp / "stale.part"
+    stale.write_bytes(b"x")
+    nine_min = time.time() - 9 * 60
+    os.utime(fresh, (nine_min, nine_min))
+    eleven_min = time.time() - 11 * 60
+    os.utime(stale, (eleven_min, eleven_min))
+    other = tmp / "note.txt"
+    other.write_bytes(b"x")
+    os.utime(other, (eleven_min, eleven_min))
+    assert s.check_consistency()["orphan_files"] == 1
+    assert fresh.is_file() and not stale.exists() and other.is_file()
+
+
+@pytest.mark.parametrize("key", ["", ".", "a/..", "/nonexistent-nb-test/abs.png"])
+def test_write_bytes_rejects_root_and_absolute_keys(root: Path, key: str) -> None:
+    blobs = BlobStore(root)
+    with pytest.raises(PathEscapeError):
+        blobs.write_bytes(key, b"x")
+    assert list(blobs.tmp_dir.iterdir()) == []
+
+
+def test_read_thumbnail_regenerates_when_thumb_vanishes(
+    root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    s = ImageStore(root)
+    rec = s.store_bytes(png((100, 100)))
+    first = s.read_thumbnail(rec.image_id)
+
+    def gone(key: str) -> bytes:
+        raise FileNotFoundError(key)  # deleted between check and read
+
+    monkeypatch.setattr(s.blobs, "read_thumb", gone)
+    assert s.read_thumbnail(rec.image_id) == first
+
+
+# --- generate_image handles and output_path (P1-2) ---------------------------------
+
+
+@pytest.fixture
+def attach(monkeypatch: pytest.MonkeyPatch):
+    from nanobanana_mcp_server import services
+    from nanobanana_mcp_server.tools.generate_image import _attach_image_handles
+
+    def use(s: ImageStore):
+        monkeypatch.setattr(services, "_image_store_service", s)
+        return _attach_image_handles
+
+    return use
+
+
+def test_output_path_inside_root_survives_expiry(root: Path, clock: Clock, attach) -> None:
+    s = ImageStore(root, retention_days=1, clock=clock)
+    user_file = root / "exports" / "final_logo.png"
+    user_file.parent.mkdir(parents=True)
+    user_file.write_bytes(png(color=(3, 3, 3)))
+    meta = [{"full_path": str(user_file), "output_path_used": True}, "not-a-dict"]
+    attach(s)(
+        meta, output_path=str(user_file), kind="generated", prompt="logo", model_id="m", params={}
+    )
+    rec = s.get(meta[0]["image_id"])
+    assert rec is not None and meta[0]["uri"] == rec.uri
+    assert rec.storage_key != "exports/final_logo.png"  # a managed copy, not the user file
+    assert not s.state.has_storage_key("exports/final_logo.png")
+
+    clock.now = T0 + timedelta(days=2)
+    assert s.purge_expired() == 1
+    s.check_consistency()
+    assert user_file.read_bytes() == png(color=(3, 3, 3))
+    assert not (root / rec.storage_key).exists()
+
+
+def test_output_path_outside_root_gets_managed_copy(
+    tmp_path: Path, root: Path, clock: Clock, attach
+) -> None:
+    s = ImageStore(root, retention_days=1, clock=clock)
+    user_file = tmp_path / "desk" / "pic.png"
+    user_file.parent.mkdir()
+    user_file.write_bytes(png())
+    meta = [{"full_path": str(user_file)}]
+    attach(s)(
+        meta, output_path=str(user_file), kind="generated", prompt="p", model_id=None, params={}
+    )
+    rec = s.get(meta[0]["image_id"])
+    assert rec is not None and not os.path.isabs(rec.storage_key)
+    assert s.read_image(rec.image_id) == (png(), "image/png")
+    clock.now = T0 + timedelta(days=2)
+    assert s.purge_expired() == 1
+    assert user_file.is_file()
+
+
+def test_service_file_in_root_is_registered_in_place(root: Path, attach) -> None:
+    s = ImageStore(root)
+    own = root / "gen_1.png"
+    own.write_bytes(png())
+    meta = [{"full_path": str(own)}]
+    attach(s)(meta, output_path=None, kind="generated", prompt="p", model_id=None, params={})
+    rec = s.get(meta[0]["image_id"])
+    assert rec is not None and rec.storage_key == "gen_1.png"

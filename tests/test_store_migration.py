@@ -107,44 +107,41 @@ def test_imports_existing_files_once(legacy_root: dict[str, Path]) -> None:
     before = _snapshot([legacy_root[k] for k in ("flash", "pro", "outside", "db", "reg")])
 
     store = ImageStore(root)
-    assert store.migrate_legacy() == 3  # flash, pro (deduped across sources), outside
+    assert store.migrate_legacy() == 2  # flash, pro (deduped across sources); not outside
 
     rows = store.state.all_images()
     assert {r.kind for r in rows} == {"imported"}
     assert all(r.expires_at is None for r in rows)
     keys = {r.storage_key for r in rows}
-    assert keys == {
-        "gen_20250601_1.png",
-        "temp_images/pro_1.png",
-        str(legacy_root["outside"].resolve()),
-    }
+    assert keys == {"gen_20250601_1.png", "temp_images/pro_1.png"}
     by_key = {r.storage_key: r for r in rows}
     assert by_key["gen_20250601_1.png"].prompt == "flash banana"
     assert by_key["gen_20250601_1.png"].created_at == "2025-06-01T12:00:00Z"
-    assert by_key[str(legacy_root["outside"].resolve())].prompt == "outside"
 
     # Files are neither moved, rewritten nor deleted; legacy stores are untouched.
     assert _snapshot(list(before)) == before
-    assert json.loads(store.state.get_meta(LEGACY_IMPORT_MARKER) or "{}")["imported"] == 3
+    marker = json.loads(store.state.get_meta(LEGACY_IMPORT_MARKER) or "{}")
+    assert marker["imported"] == 2
+    assert marker["skipped_outside_root"] == 1
 
 
 def test_second_run_and_reopen_do_not_duplicate(legacy_root: dict[str, Path]) -> None:
     root = legacy_root["root"]
     store = ImageStore(root)
-    assert store.migrate_legacy() == 3
+    assert store.migrate_legacy() == 2
     assert store.migrate_legacy() == 0
     store.close()
 
     reopened = ImageStore.open(root)
-    assert len(reopened.state.all_images()) == 3
+    assert len(reopened.state.all_images()) == 2
 
 
 def test_interrupted_run_resumes_without_duplicates(legacy_root: dict[str, Path]) -> None:
     store = ImageStore(legacy_root["root"])
     already = store.register_file(legacy_root["flash"], kind="imported")
-    assert store.migrate_legacy() == 2
+    assert store.migrate_legacy() == 1
     keys = [r.storage_key for r in store.state.all_images()]
-    assert len(keys) == len(set(keys)) == 3
+    assert len(keys) == len(set(keys)) == 2
     assert store.get(already.image_id) is not None
 
 
@@ -157,7 +154,7 @@ def test_imported_files_survive_expiry_and_consistency(legacy_root: dict[str, Pa
     now[0] += timedelta(days=365)
     assert store.purge_expired() == 0
     store.check_consistency()
-    assert len(store.state.all_images()) == 3
+    assert len(store.state.all_images()) == 2
     for k in ("flash", "pro", "outside"):
         assert legacy_root[k].is_file()
 
@@ -188,3 +185,58 @@ def test_non_image_legacy_entry_is_skipped(tmp_path: Path) -> None:
     store = ImageStore(root)
     assert store.migrate_legacy() == 0
     assert txt.read_text() == "not really a png"
+
+
+# --- path bounds (R-T-P11-004-L1c P1-1) -----------------------------------------
+
+
+def test_legacy_file_outside_root_is_not_imported(tmp_path: Path) -> None:
+    root = tmp_path / "images"
+    root.mkdir()
+    secret = tmp_path / "home" / ".ssh" / "looks_like.png"
+    secret.parent.mkdir(parents=True)
+    secret.write_bytes(png((1, 2, 3)))
+    make_legacy_db(root, [(str(secret), {"prompt": "escape"})])
+    store = ImageStore(root)
+    assert store.migrate_legacy() == 0
+    assert store.state.all_images() == []
+    assert secret.read_bytes() == png((1, 2, 3))
+
+
+def test_legacy_symlink_in_root_pointing_outside_is_not_imported(tmp_path: Path) -> None:
+    root = tmp_path / "images"
+    root.mkdir()
+    target = tmp_path / "elsewhere.png"
+    target.write_bytes(png((4, 5, 6)))
+    link = root / "temp_images" / "linked.png"
+    link.parent.mkdir()
+    link.symlink_to(target)
+    dir_link = root / "aliasdir"
+    dir_link.symlink_to(tmp_path)  # a directory link leaving the root
+    make_registry(root, {"a": str(link), "b": str(dir_link / "elsewhere.png")})
+    store = ImageStore(root)
+    assert store.migrate_legacy() == 0
+    assert store.state.all_images() == []
+    assert link.is_symlink() and target.is_file()
+
+
+def test_legacy_relative_path_resolves_against_root(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root = tmp_path / "images"
+    root.mkdir()
+    inside = root / "rel" / "pic.png"
+    inside.parent.mkdir()
+    inside.write_bytes(png((7, 8, 9)))
+    cwd = tmp_path / "cwd"
+    (cwd / "rel").mkdir(parents=True)
+    (cwd / "rel" / "pic.png").write_bytes(png((9, 9, 9)))  # must not be the one picked
+    monkeypatch.chdir(cwd)
+    make_legacy_db(root, [("rel/pic.png", {"prompt": "relative"}), ("../escape.png", {})])
+    (tmp_path / "escape.png").write_bytes(png())
+    store = ImageStore(root)
+    assert store.migrate_legacy() == 1
+    (rec,) = store.state.all_images()
+    assert rec.storage_key == "rel/pic.png"
+    found = store.read_image(rec.image_id)
+    assert found is not None and found[0] == png((7, 8, 9))

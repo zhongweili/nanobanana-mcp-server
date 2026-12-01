@@ -13,10 +13,10 @@ Layout under the storage root (``IMAGE_OUTPUT_DIR``)::
 
 Deletion is deliberately narrow. Expiry removes rows whose ``expires_at`` has
 passed and their files; the startup scan removes rows whose file is gone and
-orphans inside ``.nanobanana/`` only. A file is removed only after its real path
-is confirmed to be inside the storage root, and never through a symlink.
-Anything outside the root (legacy 0.4.x files elsewhere, ``output_path``
-copies) is never deleted.
+orphans inside ``.nanobanana/`` only. A file is removed only by walking from
+the root without following any symlink, and ``state.db`` never. Every storage
+key is root-relative: files outside the root (legacy 0.4.x files elsewhere,
+``output_path`` copies) never get a row, so they are never read or deleted.
 """
 
 from __future__ import annotations
@@ -29,11 +29,13 @@ import json
 import logging
 import mimetypes
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import secrets
 import sqlite3
+import stat
 import threading
+import time
 from typing import TYPE_CHECKING, Any, Final
 
 from PIL import Image as PILImage
@@ -80,6 +82,8 @@ STATE_DIRNAME: Final = ".nanobanana"
 THUMB_LONG_EDGE: Final = 512
 THUMB_TARGET_BYTES: Final = 80 * 1024
 PURGE_INTERVAL_SECONDS: Final = 3600
+# A .part younger than this may belong to another process still writing it.
+TMP_GRACE_SECONDS: Final = 600
 LEGACY_IMPORT_MARKER: Final = "legacy_import_v1"
 SCHEMA_VERSION: Final = "1"
 LOCAL_OWNER: Final = "local"
@@ -365,7 +369,11 @@ class PathEscapeError(ValueError):
 
 
 class BlobStore:
-    """Files under one root directory, written atomically, deleted only inside the root."""
+    """Files under one root directory, written atomically, deleted only inside the root.
+
+    Every key is root-relative (design 4.3). Absolute keys, ``..`` and symlinks
+    that leave the root are refused for reads, writes and deletes alike.
+    """
 
     def __init__(self, root: str | os.PathLike[str]) -> None:
         self.root = Path(root).expanduser().resolve()
@@ -378,32 +386,34 @@ class BlobStore:
     # key <-> path --------------------------------------------------------------
 
     def key_for(self, path: str | os.PathLike[str]) -> str:
-        """Storage key for a file: root-relative POSIX path, or absolute if outside."""
+        """Root-relative POSIX key for a file; ``PathEscapeError`` if its real path is outside."""
         real = Path(path).expanduser().resolve()
-        if real.is_relative_to(self.root):
-            return real.relative_to(self.root).as_posix()
-        return str(real)
-
-    def is_external(self, key: str) -> bool:
-        return Path(key).is_absolute()
+        if not real.is_relative_to(self.root) or real == self.root:
+            raise PathEscapeError("file is outside the storage root")
+        return real.relative_to(self.root).as_posix()
 
     def resolve_inside(self, key: str) -> Path:
         """Real path of a root-relative key; raises ``PathEscapeError`` if it leaves the root.
 
         ``resolve()`` follows every symlink, so a link inside the root that points
-        outside it is rejected here.
+        outside it is rejected here, and so is any absolute key.
         """
-        if self.is_external(key):
+        if Path(key).is_absolute():
             raise PathEscapeError(f"storage key is not root-relative: {key!r}")
         real = (self.root / key).resolve()
         if not real.is_relative_to(self.root):
             raise PathEscapeError(f"storage key escapes the storage root: {key!r}")
         return real
 
+    def resolve_thumb(self, key: str) -> Path:
+        """Real path of a thumbnail key; it must resolve to a file name in ``thumbs_dir``."""
+        real = self.resolve_inside(key)
+        if real.parent != self.thumbs_dir:
+            raise PathEscapeError(f"thumbnail key is outside the thumbnail directory: {key!r}")
+        return real
+
     def path_for_read(self, key: str) -> Path:
-        """Real path to read. External keys were registered by this service as-is."""
-        if self.is_external(key):
-            return Path(key)
+        """Real path to read; always inside the root."""
         return self.resolve_inside(key)
 
     def exists(self, key: str) -> bool:
@@ -415,13 +425,22 @@ class BlobStore:
     def read_bytes(self, key: str) -> bytes:
         return self.path_for_read(key).read_bytes()
 
+    def thumb_exists(self, key: str) -> bool:
+        try:
+            return self.resolve_thumb(key).is_file()
+        except (PathEscapeError, OSError):
+            return False
+
+    def read_thumb(self, key: str) -> bytes:
+        return self.resolve_thumb(key).read_bytes()
+
     # writes --------------------------------------------------------------------
 
     def write_bytes(self, key: str, data: bytes) -> Path:
         """Atomically write ``data`` at root-relative ``key``: temp file, fsync, ``os.replace``."""
-        target = (self.root / key).resolve()
-        if not target.is_relative_to(self.root):
-            raise PathEscapeError(f"storage key escapes the storage root: {key!r}")
+        target = self.resolve_inside(key)
+        if target == self.root or target == self.state_dir:
+            raise PathEscapeError(f"storage key names a directory, not a file: {key!r}")
         target.parent.mkdir(parents=True, exist_ok=True)
         tmp = self.tmp_dir / f"{secrets.token_hex(8)}.part"
         try:
@@ -436,32 +455,62 @@ class BlobStore:
         return target
 
     def delete(self, key: str | None) -> bool:
-        """Delete a root-relative file. Refuses external keys, escapes and symlinks.
+        """Delete a root-relative regular file. Refuses absolute keys, escapes, symlinks.
 
-        Returns True only if a file was removed; refusals are logged, never raised.
+        The walk opens each parent directory from the root with ``O_NOFOLLOW`` and
+        unlinks relative to the last one, so neither a symlinked component nor a
+        swap between check and unlink can redirect the delete. ``state.db*`` is
+        never deleted. Returns True only if a file was removed; refusals are
+        logged, never raised.
         """
         if not key:
             return False
-        if self.is_external(key):
-            logger.info("Not deleting %s: outside the storage root", key)
+        parts = PurePosixPath(key).parts
+        if (
+            Path(key).is_absolute()
+            or not parts
+            or any(p in ("", ".", "..") or "/" in p or "\\" in p for p in parts)
+        ):
+            logger.info("Not deleting %r: not a plain root-relative key", key)
             return False
-        candidate = self.root / key
+        if parts[0] == STATE_DIRNAME and len(parts) == 2 and parts[1].startswith("state.db"):
+            logger.warning("Not deleting %r: store database", key)
+            return False
+        return self._unlink_nofollow(parts, key)
+
+    def delete_thumb(self, key: str | None) -> bool:
+        """Delete a thumbnail; only a file directly in ``.nanobanana/thumbs/`` qualifies."""
+        if not key:
+            return False
+        parts = PurePosixPath(key).parts
+        if len(parts) != 3 or parts[:2] != (STATE_DIRNAME, "thumbs"):
+            logger.warning("Not deleting %r: not a thumbnail key", key)
+            return False
+        return self.delete(key)
+
+    def _unlink_nofollow(self, parts: tuple[str, ...], key: str) -> bool:
+        dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+        fds: list[int] = []
         try:
-            if candidate.is_symlink():
-                logger.warning("Not deleting %s: is a symlink", key)
+            fd = os.open(self.root, dir_flags)
+            fds.append(fd)
+            for part in parts[:-1]:
+                fd = os.open(part, dir_flags, dir_fd=fd)
+                fds.append(fd)
+            st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
+            if not stat.S_ISREG(st.st_mode):
+                logger.warning("Not deleting %r: not a regular file", key)
                 return False
-            real = self.resolve_inside(key)
-        except PathEscapeError as e:
-            logger.warning("Not deleting: %s", e)
-            return False
-        if real == self.root or real == self.state_dir or not real.is_file():
-            return False
-        try:
-            real.unlink()
+            os.unlink(parts[-1], dir_fd=fd)
             return True
-        except OSError as e:
-            logger.warning("Failed to delete %s: %s", key, e)
+        except FileNotFoundError:
             return False
+        except OSError as e:  # ELOOP / ENOTDIR: a symlinked or non-directory component
+            logger.warning("Not deleting %r: %s", key, e)
+            return False
+        finally:
+            for opened in reversed(fds):
+                os.close(opened)
 
 
 # --- ImageStore ------------------------------------------------------------------
@@ -603,31 +652,40 @@ class ImageStore:
             # to guard); only then would deleting it break a valid handle.
             if self.state.count_other_refs(rec.storage_key, rec.image_id) == 0:
                 self.blobs.delete(rec.storage_key)
-        self.blobs.delete(rec.thumb_key)
+        self.blobs.delete_thumb(rec.thumb_key)
 
     def check_consistency(self) -> dict[str, int]:
         """Drop rows whose file is gone; clean orphans inside ``.nanobanana/`` only.
 
         Files elsewhere under the root (user-visible originals, 0.4.x files,
-        anything without a row) are never touched.
+        anything without a row) are never touched. Staging ``*.part`` files are
+        removed only once older than ``TMP_GRACE_SECONDS``.
         """
         stale_rows = 0
         for rec in self.state.all_images():
             if not self.blobs.exists(rec.storage_key):
                 logger.info("Dropping %s: file %s is missing", rec.image_id, rec.storage_key)
                 self.state.delete_image(rec.image_id)
-                self.blobs.delete(rec.thumb_key)
+                self.blobs.delete_thumb(rec.thumb_key)
                 stale_rows += 1
-            elif rec.thumb_key and not self.blobs.exists(rec.thumb_key):
+            elif rec.thumb_key and not self.blobs.thumb_exists(rec.thumb_key):
                 self.state.set_thumb_key(rec.image_id, None)
 
         known = self.state.thumb_keys()
         orphans = 0
         for p in self._own_files(self.blobs.thumbs_dir):
             key = p.relative_to(self.root).as_posix()
-            if key not in known and self.blobs.delete(key):
+            if key not in known and self.blobs.delete_thumb(key):
                 orphans += 1
+        cutoff = time.time() - TMP_GRACE_SECONDS
         for p in self._own_files(self.blobs.tmp_dir):
+            if p.suffix != ".part":
+                continue
+            try:
+                if p.stat().st_mtime > cutoff:
+                    continue  # possibly another process mid-write
+            except OSError:
+                continue
             if self.blobs.delete(p.relative_to(self.root).as_posix()):
                 orphans += 1
         return {"stale_rows": stale_rows, "orphan_files": orphans}
@@ -707,8 +765,13 @@ class ImageStore:
         created_at: datetime | None = None,
         owner: str = LOCAL_OWNER,
     ) -> ImageRecord:
-        """Give an existing file a handle without moving or copying it."""
+        """Give an existing file inside the root a handle without moving or copying it.
+
+        Raises ``PathEscapeError`` if the file's real path (symlinks followed) is
+        outside the storage root: every key is root-relative (design 4.3).
+        """
         real = Path(path).expanduser().resolve()
+        key = self.blobs.key_for(real)
         if not real.is_file():
             raise FileNotFoundError(str(path))
         probe = _probe_image(real)
@@ -720,7 +783,7 @@ class ImageStore:
             image_id=new_image_id(),
             owner=owner,
             kind=kind,
-            storage_key=self.blobs.key_for(real),
+            storage_key=key,
             sha256=_sha256_file(real),
             mime_type=mime,
             width=width,
@@ -763,8 +826,11 @@ class ImageStore:
         rec = self.get(image_id)
         if rec is None:
             return None
-        if rec.thumb_key and self.blobs.exists(rec.thumb_key):
-            return self.blobs.read_bytes(rec.thumb_key)
+        if rec.thumb_key:
+            try:
+                return self.blobs.read_thumb(rec.thumb_key)
+            except (OSError, PathEscapeError) as e:
+                logger.info("Regenerating thumbnail for %s: %s", image_id, e)
         original = self.read_image(image_id)
         if original is None:
             return None
@@ -821,7 +887,10 @@ class ImageStore:
         Sources (read-only): ``<root>/images.db`` (Flash path) and
         ``<root>/temp_images/image_registry.json`` (NB2/Pro path). Only files that
         still exist and open as images are imported, as ``kind='imported'`` with
-        no expiry. A ``store_meta`` marker makes this run once; the import also
+        no expiry. Relative paths are taken relative to the root, and a file is
+        imported only if its real path (every symlink followed) is inside the
+        root; anything else (0.4.x ``output_path`` files elsewhere, links that
+        leave the root) is skipped and only counted in the log. A ``store_meta`` marker makes this run once; the import also
         skips files that already have a row, so an interrupted run can resume.
         """
         if self.state.get_meta(LEGACY_IMPORT_MARKER):
@@ -831,6 +900,7 @@ class ImageStore:
             *self._legacy_registry_candidates(self.root / "temp_images" / "image_registry.json"),
         ]
         imported = 0
+        outside = 0
         with self.state.lock:
             self.state.begin_immediate()
             try:
@@ -840,12 +910,17 @@ class ImageStore:
                 seen: set[str] = set()
                 for path, created, prompt, params in candidates:
                     try:
-                        real = Path(path).expanduser().resolve()
+                        raw = Path(path).expanduser()
+                        real = (raw if raw.is_absolute() else self.root / raw).resolve()
                     except (OSError, RuntimeError):
+                        continue
+                    try:
+                        key = self.blobs.key_for(real)
+                    except PathEscapeError:
+                        outside += 1
                         continue
                     if not real.is_file():
                         continue
-                    key = self.blobs.key_for(real)
                     if key in seen or self.state.has_storage_key(key):
                         continue
                     seen.add(key)
@@ -863,7 +938,13 @@ class ImageStore:
                     imported += 1
                 self.state.set_meta(
                     LEGACY_IMPORT_MARKER,
-                    json.dumps({"at": format_ts(self.clock()), "imported": imported}),
+                    json.dumps(
+                        {
+                            "at": format_ts(self.clock()),
+                            "imported": imported,
+                            "skipped_outside_root": outside,
+                        }
+                    ),
                 )
                 self.state.commit()
             except BaseException:
@@ -871,6 +952,8 @@ class ImageStore:
                 raise
         if imported:
             logger.info("Imported %d image(s) from 0.4.x storage", imported)
+        if outside:
+            logger.info("Skipped %d legacy record(s) outside the storage root", outside)
         return imported
 
     @staticmethod

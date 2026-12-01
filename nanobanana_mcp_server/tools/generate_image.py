@@ -2,7 +2,7 @@ import base64
 import logging
 import mimetypes
 import os
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
@@ -463,6 +463,7 @@ def register_generate_image_tool(server: FastMCP):
 
                 _attach_image_handles(
                     metadata,
+                    output_path=output_path,
                     kind="edited" if detected_mode == "edit" else "generated",
                     prompt=prompt,
                     model_id=model_info.get("model_id"),
@@ -668,30 +669,59 @@ def register_generate_image_tool(server: FastMCP):
 
 
 def _attach_image_handles(
-    metadata: list[dict], *, kind: str, prompt: str, model_id: str | None, params: dict
+    metadata: list[Any],
+    *,
+    output_path: str | None = None,
+    kind: str,
+    prompt: str,
+    model_id: str | None,
+    params: dict,
 ) -> None:
     """Add ``image_id`` and ``uri`` to each image's metadata (0.6 handles).
 
-    The file stays where the service wrote it; the store only records it. If the
-    store is unavailable or a file cannot be registered, the fields are None and
-    the call still succeeds: handles are additive in this release.
+    The handle always points at a copy the service owns inside the storage root
+    (design 6.5). A file the service wrote there itself is registered in place;
+    a file written to the caller's ``output_path`` belongs to the caller
+    (design 4.4), so the store keeps its own copy and the caller's file never
+    gets a row and is never expired or deleted, wherever it is. If the store is
+    unavailable or a file cannot be stored, the fields are None and the call
+    still succeeds: handles are additive in this release.
     """
     from ..services import get_image_store
+    from ..store import PathEscapeError
 
     try:
         store = get_image_store()
     except RuntimeError:
         store = None
     for meta in metadata:
+        if not isinstance(meta, dict):
+            continue
         meta["image_id"] = None
         meta["uri"] = None
         full_path = meta.get("full_path")
         if store is None or not full_path:
             continue
+        user_owned = bool(output_path) or bool(meta.get("output_path_used"))
         try:
-            rec = store.register_file(
-                full_path, kind=kind, prompt=prompt, params=params, model_id=model_id
-            )
+            rec = None
+            if not user_owned:
+                try:
+                    rec = store.register_file(
+                        full_path, kind=kind, prompt=prompt, params=params, model_id=model_id
+                    )
+                except PathEscapeError:
+                    rec = None  # written outside the root: keep a managed copy instead
+            if rec is None:
+                with open(full_path, "rb") as f:
+                    data = f.read()
+                rec = store.store_bytes(
+                    data,
+                    kind=kind,
+                    prompt=prompt,
+                    params=params,
+                    model_id=model_id,
+                )
         except Exception as e:
             logging.getLogger(__name__).warning(f"Could not assign an image handle: {e}")
             continue
