@@ -461,6 +461,25 @@ def register_generate_image_tool(server: FastMCP):
                         structured_content=with_deprecations(structured_content, deprecations),
                     )
 
+                _attach_image_handles(
+                    metadata,
+                    kind="edited" if detected_mode == "edit" else "generated",
+                    prompt=prompt,
+                    model_id=model_info.get("model_id"),
+                    params={
+                        "mode": detected_mode,
+                        "model_tier": selected_tier.value,
+                        "model_id": model_info.get("model_id"),
+                        "requested_tier": model_tier,
+                        "n": n,
+                        "resolution": resolution,
+                        "aspect_ratio": aspect_ratio,
+                        "thinking_level": thinking_level,
+                        "grounding": enable_grounding,
+                        "negative_prompt": negative_prompt,
+                    },
+                )
+
                 # Replace thumbnails with full-resolution images if requested
                 if effective_return_full_image:
                     from fastmcp.utilities.types import Image as MCPImage
@@ -646,6 +665,38 @@ def register_generate_image_tool(server: FastMCP):
         except Exception as e:
             logger.error(f"Unexpected error in generate_image: {e}")
             raise
+
+
+def _attach_image_handles(
+    metadata: list[dict], *, kind: str, prompt: str, model_id: str | None, params: dict
+) -> None:
+    """Add ``image_id`` and ``uri`` to each image's metadata (0.6 handles).
+
+    The file stays where the service wrote it; the store only records it. If the
+    store is unavailable or a file cannot be registered, the fields are None and
+    the call still succeeds: handles are additive in this release.
+    """
+    from ..services import get_image_store
+
+    try:
+        store = get_image_store()
+    except RuntimeError:
+        store = None
+    for meta in metadata:
+        meta["image_id"] = None
+        meta["uri"] = None
+        full_path = meta.get("full_path")
+        if store is None or not full_path:
+            continue
+        try:
+            rec = store.register_file(
+                full_path, kind=kind, prompt=prompt, params=params, model_id=model_id
+            )
+        except Exception as e:
+            logging.getLogger(__name__).warning(f"Could not assign an image handle: {e}")
+            continue
+        meta["image_id"] = rec.image_id
+        meta["uri"] = rec.uri
 
 
 def _get_enhanced_image_service():

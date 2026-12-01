@@ -91,12 +91,14 @@ class NanoBananaMCP:
     def _register_resources(self):
         """Register all resources with the server."""
         from ..resources.file_metadata import register_file_metadata_resource
+        from ..resources.image_handles import register_image_resources
         from ..resources.operation_status import register_operation_status_resources
         from ..resources.template_catalog import register_template_catalog_resource
 
         register_file_metadata_resource(self.server)
         register_template_catalog_resource(self.server)
         register_operation_status_resources(self.server)
+        register_image_resources(self.server)
 
     def _register_prompts(self):
         """Register all prompts with the server."""

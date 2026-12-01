@@ -1,5 +1,6 @@
 """Service registry for dependency injection."""
 
+import logging
 import os
 from typing import Optional
 
@@ -11,6 +12,7 @@ from ..config.settings import (
     ProImageConfig,
     ServerConfig,
 )
+from ..store import ImageStore, retention_days_from_env
 from .enhanced_image_service import EnhancedImageService
 from .file_image_service import FileImageService
 from .file_service import FileService
@@ -42,6 +44,9 @@ _nb2_gemini_client: GeminiClient | None = None
 _nb2_image_service: ProImageService | None = None
 _model_selector: ModelSelector | None = None
 
+# Image handles and their metadata (state.db under IMAGE_OUTPUT_DIR/.nanobanana)
+_image_store_service: ImageStore | None = None
+
 
 def initialize_services(server_config: ServerConfig, gemini_config: GeminiConfig):
     """Initialize all services with configurations (legacy + multi-model)."""
@@ -60,6 +65,7 @@ def initialize_services(server_config: ServerConfig, gemini_config: GeminiConfig
         _nb2_gemini_client, \
         _nb2_image_service, \
         _model_selector, \
+        _image_store_service, \
         _server_config
 
     _server_config = server_config
@@ -81,6 +87,14 @@ def initialize_services(server_config: ServerConfig, gemini_config: GeminiConfig
         _gemini_client, _files_api_service, _image_database_service, gemini_config, out_dir
     )
     _maintenance_service = MaintenanceService(_files_api_service, _image_database_service, out_dir)
+
+    # Handle store. A failure here must not stop image generation: results then
+    # carry image_id/uri = None and the image resources answer "not found".
+    _image_store_service = None
+    try:
+        _image_store_service = ImageStore.open(out_dir, retention_days=retention_days_from_env())
+    except Exception as e:
+        logging.getLogger(__name__).error(f"Image store unavailable at {out_dir}: {e}")
 
     # Initialize multi-model support services
     flash_config = FlashImageConfig.from_env()
@@ -194,6 +208,13 @@ def get_model_selector() -> ModelSelector:
     if _model_selector is None:
         raise RuntimeError("Services not initialized. Call initialize_services() first.")
     return _model_selector
+
+
+def get_image_store() -> ImageStore:
+    """Get the image handle store."""
+    if _image_store_service is None:
+        raise RuntimeError("Image store not initialized. Call initialize_services() first.")
+    return _image_store_service
 
 
 def get_server_config() -> ServerConfig:

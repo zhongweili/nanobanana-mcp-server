@@ -11,8 +11,11 @@ import pytest
 
 from nanobanana_mcp_server.config.settings import ModelTier, ServerConfig
 from nanobanana_mcp_server.core.server import NanoBananaMCP
+from nanobanana_mcp_server.store import ImageStore
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
+
     from fastmcp import FastMCP
 
 
@@ -74,7 +77,18 @@ class _UnusedFlashService:
 
 
 @pytest.fixture
-def fake_backend(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> FakeImageService:
+def image_store(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> Iterator[ImageStore]:
+    """A handle store rooted in tmp_path, served to the tool and the image resources."""
+    store = ImageStore(tmp_path / "store")
+    monkeypatch.setattr("nanobanana_mcp_server.services.get_image_store", lambda: store)
+    yield store
+    store.close()
+
+
+@pytest.fixture
+def fake_backend(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any, image_store: ImageStore
+) -> FakeImageService:
     """Route generate_image to an in-process fake; any real service lookup fails loudly."""
     service = FakeImageService(tmp_path)
     selector = FakeModelSelector(service)

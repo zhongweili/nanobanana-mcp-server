@@ -42,6 +42,9 @@ async def test_generate_image_call_in_each_era(
     structured: dict[str, Any] = result.structured_content or {}
     assert structured["model_tier"] == "nb2"
     assert structured["returned"] == 1
+    image_id = structured["images"][0]["image_id"]
+    assert image_id.startswith("img_") and len(image_id) == 30
+    assert structured["images"][0]["uri"] == f"nanobanana://images/{image_id}"
     assert "deprecations" not in structured  # nothing deprecated was used
     assert len(fake_backend.calls) == 1
     assert fake_backend.calls[0]["prompt"] == "a red cube"
@@ -128,6 +131,22 @@ async def test_resource_reads_carry_no_shared_cache_hint(app_server: FastMCP, ur
     raw = result.model_dump(by_alias=True, exclude_none=True)
     assert raw.get("cacheScope") != "public"
     assert raw.get("ttlMs", 0) == 0
+
+
+@pytest.mark.parametrize("suffix", ["", "/thumbnail", "/meta"])
+async def test_image_resource_reads_are_private_never_public(
+    app_server: FastMCP, fake_backend: FakeImageService, suffix: str
+) -> None:
+    # Images belong to one caller (design 3.9): a read may be cached privately,
+    # never shared. Generate through the tool so the handle comes from the real path.
+    async with Client(app_server, mode=MODERN) as client:
+        generated = await client.call_tool("generate_image", {"prompt": "a red cube"})
+        uri = (generated.structured_content or {})["images"][0]["uri"]
+        result = await client.read_resource_mcp(uri + suffix)
+    raw = result.model_dump(by_alias=True, exclude_none=True)
+    assert raw.get("cacheScope") != "public"
+    assert raw.get("cacheScope") == "private"
+    assert raw["contents"][0]["uri"] == uri + suffix
 
 
 async def test_server_hint_map_covers_list_methods_only(app_server: FastMCP) -> None:

@@ -1,0 +1,958 @@
+"""Image state and blob storage: opaque handles, SQLite metadata, local files.
+
+Layout under the storage root (``IMAGE_OUTPUT_DIR``)::
+
+    2026-11-30/183301-a-banana-on-a-desk-7K3M9Q.png   # originals, human-browsable
+    .nanobanana/state.db                              # SQLite, WAL
+    .nanobanana/thumbs/img_….jpg                      # 512px JPEG thumbnails
+    .nanobanana/tmp/                                  # atomic-write staging
+
+``StateStore`` owns the metadata, ``BlobStore`` owns bytes on disk, and
+``ImageStore`` combines the two. Nothing here writes to stdout: logs go through
+``logging`` (stderr), because STDIO's stdout carries JSON-RPC only.
+
+Deletion is deliberately narrow. Expiry removes rows whose ``expires_at`` has
+passed and their files; the startup scan removes rows whose file is gone and
+orphans inside ``.nanobanana/`` only. A file is removed only after its real path
+is confirmed to be inside the storage root, and never through a symlink.
+Anything outside the root (legacy 0.4.x files elsewhere, ``output_path``
+copies) is never deleted.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+import hashlib
+import io
+import json
+import logging
+import mimetypes
+import os
+from pathlib import Path
+import re
+import secrets
+import sqlite3
+import threading
+from typing import TYPE_CHECKING, Any, Final
+
+from PIL import Image as PILImage
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterable
+
+logger = logging.getLogger(__name__)
+
+# --- handles -------------------------------------------------------------------
+
+IMAGE_ID_PREFIX: Final = "img_"
+IMAGE_URI_PREFIX: Final = "nanobanana://images/"
+CROCKFORD_ALPHABET: Final = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"
+_IMAGE_ID_RE: Final = re.compile(r"^img_[0-9A-HJKMNP-TV-Z]{26}$")
+
+
+def new_image_id() -> str:
+    """Return a fresh handle: ``img_`` + 26 Crockford base32 chars of 128 random bits.
+
+    The ID carries no information about the image (no content hash), so knowing an
+    image does not let anyone derive its handle.
+    """
+    n = secrets.randbits(128)
+    chars = []
+    for _ in range(26):
+        chars.append(CROCKFORD_ALPHABET[n & 31])
+        n >>= 5
+    return IMAGE_ID_PREFIX + "".join(reversed(chars))
+
+
+def is_valid_image_id(value: object) -> bool:
+    """True only for the canonical form produced by ``new_image_id``."""
+    return isinstance(value, str) and _IMAGE_ID_RE.fullmatch(value) is not None
+
+
+def image_uri(image_id: str) -> str:
+    return f"{IMAGE_URI_PREFIX}{image_id}"
+
+
+# --- configuration ---------------------------------------------------------------
+
+STATE_DIRNAME: Final = ".nanobanana"
+THUMB_LONG_EDGE: Final = 512
+THUMB_TARGET_BYTES: Final = 80 * 1024
+PURGE_INTERVAL_SECONDS: Final = 3600
+LEGACY_IMPORT_MARKER: Final = "legacy_import_v1"
+SCHEMA_VERSION: Final = "1"
+LOCAL_OWNER: Final = "local"
+
+
+def retention_days_from_env(environ: dict[str, str] | None = None) -> int | None:
+    """``NANOBANANA_RETENTION_DAYS``: unset, empty or ``0`` means images never expire.
+
+    Anything that is not a non-negative integer is ignored with a warning, falling
+    back to "never expire" (the safe choice: nothing gets deleted).
+    """
+    env = os.environ if environ is None else environ
+    raw = env.get("NANOBANANA_RETENTION_DAYS", "").strip()
+    if not raw:
+        return None
+    try:
+        days = int(raw)
+    except ValueError:
+        logger.warning("Ignoring NANOBANANA_RETENTION_DAYS=%r: not an integer", raw)
+        return None
+    if days < 0:
+        logger.warning("Ignoring NANOBANANA_RETENTION_DAYS=%r: negative", raw)
+        return None
+    return days or None
+
+
+def _utcnow() -> datetime:
+    return datetime.now(UTC)
+
+
+def format_ts(dt: datetime) -> str:
+    """Fixed-width UTC timestamp, so SQL string comparison is chronological."""
+    return dt.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def parse_ts(value: str) -> datetime:
+    return datetime.strptime(value, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=UTC)
+
+
+# --- records ---------------------------------------------------------------------
+
+
+@dataclass
+class ImageRecord:
+    image_id: str
+    owner: str
+    kind: str  # generated | edited | imported
+    storage_key: str  # relative to root; absolute only for files outside the root
+    sha256: str
+    mime_type: str
+    created_at: str
+    thumb_key: str | None = None
+    width: int | None = None
+    height: int | None = None
+    size_bytes: int | None = None
+    parent_ids: list[str] = field(default_factory=list)
+    prompt: str | None = None
+    params: dict[str, Any] | None = None
+    model_id: str | None = None
+    est_cost_usd: float | None = None
+    expires_at: str | None = None
+    gemini_file: str | None = None
+    gemini_file_expires_at: str | None = None
+
+    @property
+    def uri(self) -> str:
+        return image_uri(self.image_id)
+
+    def is_expired(self, now: datetime) -> bool:
+        """Expired once ``now`` reaches ``expires_at`` (the boundary itself counts)."""
+        return self.expires_at is not None and self.expires_at <= format_ts(now)
+
+
+_COLUMNS: Final = (
+    "image_id",
+    "owner",
+    "kind",
+    "storage_key",
+    "thumb_key",
+    "sha256",
+    "mime_type",
+    "width",
+    "height",
+    "size_bytes",
+    "parent_ids",
+    "prompt",
+    "params",
+    "model_id",
+    "est_cost_usd",
+    "created_at",
+    "expires_at",
+    "gemini_file",
+    "gemini_file_expires_at",
+)
+
+_SCHEMA: Final = """
+CREATE TABLE IF NOT EXISTS images (
+  image_id      TEXT PRIMARY KEY,
+  owner         TEXT NOT NULL,
+  kind          TEXT NOT NULL,
+  storage_key   TEXT NOT NULL,
+  thumb_key     TEXT,
+  sha256        TEXT NOT NULL,
+  mime_type     TEXT NOT NULL,
+  width INTEGER, height INTEGER, size_bytes INTEGER,
+  parent_ids    TEXT NOT NULL DEFAULT '[]',
+  prompt        TEXT,
+  params        TEXT,
+  model_id      TEXT,
+  est_cost_usd  REAL,
+  created_at    TEXT NOT NULL,
+  expires_at    TEXT,
+  gemini_file   TEXT, gemini_file_expires_at TEXT
+);
+CREATE INDEX IF NOT EXISTS images_owner_created ON images(owner, created_at DESC);
+CREATE INDEX IF NOT EXISTS images_expires ON images(expires_at);
+CREATE INDEX IF NOT EXISTS images_storage_key ON images(storage_key);
+
+CREATE TABLE IF NOT EXISTS spend_ledger (
+  id INTEGER PRIMARY KEY, ts TEXT NOT NULL, owner TEXT NOT NULL,
+  model_id TEXT NOT NULL, images INTEGER NOT NULL, est_usd REAL NOT NULL, tool TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS spend_owner_ts ON spend_ledger(owner, ts);
+
+CREATE TABLE IF NOT EXISTS model_status (
+  model_id TEXT PRIMARY KEY, status TEXT NOT NULL,
+  source TEXT NOT NULL, checked_at TEXT NOT NULL, detail TEXT
+);
+
+CREATE TABLE IF NOT EXISTS store_meta (
+  key TEXT PRIMARY KEY, value TEXT NOT NULL
+);
+"""
+
+
+def _record_to_row(rec: ImageRecord) -> tuple[Any, ...]:
+    values = {
+        **rec.__dict__,
+        "parent_ids": json.dumps(rec.parent_ids),
+        "params": json.dumps(rec.params) if rec.params is not None else None,
+    }
+    return tuple(values[c] for c in _COLUMNS)
+
+
+def _row_to_record(row: sqlite3.Row) -> ImageRecord:
+    data = dict(row)
+    data["parent_ids"] = json.loads(data["parent_ids"] or "[]")
+    data["params"] = json.loads(data["params"]) if data["params"] else None
+    return ImageRecord(**data)
+
+
+# --- StateStore ------------------------------------------------------------------
+
+
+class StateStore:
+    """SQLite metadata (WAL). One connection guarded by a lock; safe across threads."""
+
+    def __init__(self, db_path: str | os.PathLike[str]) -> None:
+        self.db_path = Path(db_path)
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._lock = threading.RLock()
+        self._conn = sqlite3.connect(
+            str(self.db_path), check_same_thread=False, isolation_level=None, timeout=30
+        )
+        self._conn.row_factory = sqlite3.Row
+        self._conn.execute("PRAGMA journal_mode=WAL")
+        self._conn.execute("PRAGMA busy_timeout=30000")
+        self._conn.executescript(_SCHEMA)
+        self._conn.execute(
+            "INSERT OR IGNORE INTO store_meta(key, value) VALUES ('schema_version', ?)",
+            (SCHEMA_VERSION,),
+        )
+
+    def close(self) -> None:
+        with self._lock:
+            self._conn.close()
+
+    @property
+    def lock(self) -> threading.RLock:
+        return self._lock
+
+    def journal_mode(self) -> str:
+        with self._lock:
+            return str(self._conn.execute("PRAGMA journal_mode").fetchone()[0])
+
+    # transactions --------------------------------------------------------------
+
+    def begin_immediate(self) -> None:
+        self._conn.execute("BEGIN IMMEDIATE")
+
+    def commit(self) -> None:
+        self._conn.execute("COMMIT")
+
+    def rollback(self) -> None:
+        self._conn.execute("ROLLBACK")
+
+    # images --------------------------------------------------------------------
+
+    def insert_image(self, rec: ImageRecord) -> None:
+        placeholders = ", ".join("?" for _ in _COLUMNS)
+        with self._lock:
+            self._conn.execute(
+                f"INSERT INTO images ({', '.join(_COLUMNS)}) VALUES ({placeholders})",  # noqa: S608 (constant column names)
+                _record_to_row(rec),
+            )
+
+    def get_image(self, image_id: str) -> ImageRecord | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT * FROM images WHERE image_id = ?", (image_id,)
+            ).fetchone()
+        return _row_to_record(row) if row else None
+
+    def delete_image(self, image_id: str) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM images WHERE image_id = ?", (image_id,))
+
+    def set_thumb_key(self, image_id: str, thumb_key: str | None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE images SET thumb_key = ? WHERE image_id = ?", (thumb_key, image_id)
+            )
+
+    def all_images(self) -> list[ImageRecord]:
+        with self._lock:
+            rows = self._conn.execute("SELECT * FROM images").fetchall()
+        return [_row_to_record(r) for r in rows]
+
+    def expired_images(self, now: datetime) -> list[ImageRecord]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM images WHERE expires_at IS NOT NULL AND expires_at <= ?",
+                (format_ts(now),),
+            ).fetchall()
+        return [_row_to_record(r) for r in rows]
+
+    def count_other_refs(self, storage_key: str, image_id: str) -> int:
+        """Rows other than ``image_id`` that still point at ``storage_key``."""
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT COUNT(*) FROM images WHERE storage_key = ? AND image_id != ?",
+                (storage_key, image_id),
+            ).fetchone()
+        return int(row[0])
+
+    def has_storage_key(self, storage_key: str) -> bool:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT 1 FROM images WHERE storage_key = ? LIMIT 1", (storage_key,)
+            ).fetchone()
+        return row is not None
+
+    def thumb_keys(self) -> set[str]:
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT thumb_key FROM images WHERE thumb_key IS NOT NULL"
+            ).fetchall()
+        return {r[0] for r in rows}
+
+    # store_meta ----------------------------------------------------------------
+
+    def get_meta(self, key: str) -> str | None:
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT value FROM store_meta WHERE key = ?", (key,)
+            ).fetchone()
+        return str(row[0]) if row else None
+
+    def set_meta(self, key: str, value: str) -> None:
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO store_meta(key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, value),
+            )
+
+
+# --- BlobStore -------------------------------------------------------------------
+
+
+class PathEscapeError(ValueError):
+    """A storage key resolved outside the storage root (``..`` or a symlink)."""
+
+
+class BlobStore:
+    """Files under one root directory, written atomically, deleted only inside the root."""
+
+    def __init__(self, root: str | os.PathLike[str]) -> None:
+        self.root = Path(root).expanduser().resolve()
+        self.state_dir = self.root / STATE_DIRNAME
+        self.thumbs_dir = self.state_dir / "thumbs"
+        self.tmp_dir = self.state_dir / "tmp"
+        for d in (self.root, self.state_dir, self.thumbs_dir, self.tmp_dir):
+            d.mkdir(parents=True, exist_ok=True)
+
+    # key <-> path --------------------------------------------------------------
+
+    def key_for(self, path: str | os.PathLike[str]) -> str:
+        """Storage key for a file: root-relative POSIX path, or absolute if outside."""
+        real = Path(path).expanduser().resolve()
+        if real.is_relative_to(self.root):
+            return real.relative_to(self.root).as_posix()
+        return str(real)
+
+    def is_external(self, key: str) -> bool:
+        return Path(key).is_absolute()
+
+    def resolve_inside(self, key: str) -> Path:
+        """Real path of a root-relative key; raises ``PathEscapeError`` if it leaves the root.
+
+        ``resolve()`` follows every symlink, so a link inside the root that points
+        outside it is rejected here.
+        """
+        if self.is_external(key):
+            raise PathEscapeError(f"storage key is not root-relative: {key!r}")
+        real = (self.root / key).resolve()
+        if not real.is_relative_to(self.root):
+            raise PathEscapeError(f"storage key escapes the storage root: {key!r}")
+        return real
+
+    def path_for_read(self, key: str) -> Path:
+        """Real path to read. External keys were registered by this service as-is."""
+        if self.is_external(key):
+            return Path(key)
+        return self.resolve_inside(key)
+
+    def exists(self, key: str) -> bool:
+        try:
+            return self.path_for_read(key).is_file()
+        except (PathEscapeError, OSError):
+            return False
+
+    def read_bytes(self, key: str) -> bytes:
+        return self.path_for_read(key).read_bytes()
+
+    # writes --------------------------------------------------------------------
+
+    def write_bytes(self, key: str, data: bytes) -> Path:
+        """Atomically write ``data`` at root-relative ``key``: temp file, fsync, ``os.replace``."""
+        target = (self.root / key).resolve()
+        if not target.is_relative_to(self.root):
+            raise PathEscapeError(f"storage key escapes the storage root: {key!r}")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.tmp_dir / f"{secrets.token_hex(8)}.part"
+        try:
+            with open(tmp, "wb") as f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, target)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
+        return target
+
+    def delete(self, key: str | None) -> bool:
+        """Delete a root-relative file. Refuses external keys, escapes and symlinks.
+
+        Returns True only if a file was removed; refusals are logged, never raised.
+        """
+        if not key:
+            return False
+        if self.is_external(key):
+            logger.info("Not deleting %s: outside the storage root", key)
+            return False
+        candidate = self.root / key
+        try:
+            if candidate.is_symlink():
+                logger.warning("Not deleting %s: is a symlink", key)
+                return False
+            real = self.resolve_inside(key)
+        except PathEscapeError as e:
+            logger.warning("Not deleting: %s", e)
+            return False
+        if real == self.root or real == self.state_dir or not real.is_file():
+            return False
+        try:
+            real.unlink()
+            return True
+        except OSError as e:
+            logger.warning("Failed to delete %s: %s", key, e)
+            return False
+
+
+# --- ImageStore ------------------------------------------------------------------
+
+
+def _sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(1 << 20), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _probe_image(path: Path) -> tuple[str, int, int] | None:
+    """(mime, width, height) from the bytes, or None if Pillow cannot read it."""
+    try:
+        with PILImage.open(path) as im:
+            mime = PILImage.MIME.get(im.format or "", "")
+            width, height = im.size
+    except Exception:
+        return None
+    if not mime:
+        guessed, _ = mimetypes.guess_type(str(path))
+        mime = guessed or "application/octet-stream"
+    return mime, width, height
+
+
+_EXT_FOR_MIME: Final = {
+    "image/png": ".png",
+    "image/jpeg": ".jpg",
+    "image/webp": ".webp",
+    "image/gif": ".gif",
+}
+
+
+def _slug(text: str | None, limit: int = 40) -> str:
+    words = re.findall(r"[a-z0-9]+", (text or "").lower())
+    slug = "-".join(words)[:limit].strip("-")
+    return slug or "image"
+
+
+def make_thumbnail(data: bytes) -> bytes:
+    """JPEG, long edge at most 512px, stepping quality down to aim for <= 80 KB."""
+    with PILImage.open(io.BytesIO(data)) as im:
+        im.load()
+        if im.mode in ("RGBA", "LA", "P"):
+            rgba = im.convert("RGBA")
+            base = PILImage.new("RGB", rgba.size, (255, 255, 255))
+            base.paste(rgba, mask=rgba.getchannel("A"))
+            img = base
+        else:
+            img = im.convert("RGB")
+    img.thumbnail((THUMB_LONG_EDGE, THUMB_LONG_EDGE))
+    out = b""
+    for quality in (85, 75, 65, 55, 45):
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=quality, optimize=True)
+        out = buf.getvalue()
+        if len(out) <= THUMB_TARGET_BYTES:
+            break
+    return out
+
+
+class ImageStore:
+    """StateStore + BlobStore behind one API, rooted at ``IMAGE_OUTPUT_DIR``."""
+
+    def __init__(
+        self,
+        root: str | os.PathLike[str],
+        *,
+        retention_days: int | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> None:
+        self.blobs = BlobStore(root)
+        self.root = self.blobs.root
+        self.state = StateStore(self.blobs.state_dir / "state.db")
+        self.retention_days = retention_days or None
+        self.clock = clock
+        self._last_purge: datetime | None = None
+
+    @classmethod
+    def open(
+        cls,
+        root: str | os.PathLike[str],
+        *,
+        retention_days: int | None = None,
+        clock: Callable[[], datetime] = _utcnow,
+    ) -> ImageStore:
+        """Open the store and run the startup steps: migrate, consistency check, purge."""
+        store = cls(root, retention_days=retention_days, clock=clock)
+        store.startup()
+        return store
+
+    def close(self) -> None:
+        self.state.close()
+
+    def startup(self) -> dict[str, int]:
+        summary = {"imported": self.migrate_legacy()}
+        summary.update(self.check_consistency())
+        summary["expired"] = self.purge_expired()
+        logger.info(
+            "Image store ready at %s (retention: %s): %s",
+            self.root,
+            f"{self.retention_days} days" if self.retention_days else "never expires",
+            summary,
+        )
+        return summary
+
+    # lifecycle -----------------------------------------------------------------
+
+    def _expires_at(self, created: datetime, kind: str) -> str | None:
+        if kind == "imported" or not self.retention_days:
+            return None
+        return format_ts(created + timedelta(days=self.retention_days))
+
+    def _maybe_purge(self) -> None:
+        now = self.clock()
+        if self._last_purge is None or (now - self._last_purge).total_seconds() >= (
+            PURGE_INTERVAL_SECONDS
+        ):
+            self.purge_expired()
+
+    def purge_expired(self) -> int:
+        """Delete rows whose ``expires_at`` has been reached, plus their own files."""
+        now = self.clock()
+        self._last_purge = now
+        removed = 0
+        for rec in self.state.expired_images(now):
+            self._delete_record(rec)
+            removed += 1
+        if removed:
+            logger.info("Expired %d image(s)", removed)
+        return removed
+
+    def _delete_record(self, rec: ImageRecord) -> None:
+        with self.state.lock:
+            self.state.delete_image(rec.image_id)
+            # Another live row may share the file (never the case today, but cheap
+            # to guard); only then would deleting it break a valid handle.
+            if self.state.count_other_refs(rec.storage_key, rec.image_id) == 0:
+                self.blobs.delete(rec.storage_key)
+        self.blobs.delete(rec.thumb_key)
+
+    def check_consistency(self) -> dict[str, int]:
+        """Drop rows whose file is gone; clean orphans inside ``.nanobanana/`` only.
+
+        Files elsewhere under the root (user-visible originals, 0.4.x files,
+        anything without a row) are never touched.
+        """
+        stale_rows = 0
+        for rec in self.state.all_images():
+            if not self.blobs.exists(rec.storage_key):
+                logger.info("Dropping %s: file %s is missing", rec.image_id, rec.storage_key)
+                self.state.delete_image(rec.image_id)
+                self.blobs.delete(rec.thumb_key)
+                stale_rows += 1
+            elif rec.thumb_key and not self.blobs.exists(rec.thumb_key):
+                self.state.set_thumb_key(rec.image_id, None)
+
+        known = self.state.thumb_keys()
+        orphans = 0
+        for p in self._own_files(self.blobs.thumbs_dir):
+            key = p.relative_to(self.root).as_posix()
+            if key not in known and self.blobs.delete(key):
+                orphans += 1
+        for p in self._own_files(self.blobs.tmp_dir):
+            if self.blobs.delete(p.relative_to(self.root).as_posix()):
+                orphans += 1
+        return {"stale_rows": stale_rows, "orphan_files": orphans}
+
+    @staticmethod
+    def _own_files(directory: Path) -> Iterable[Path]:
+        """Regular, non-symlink files directly in one of the service's own directories."""
+        try:
+            entries = list(directory.iterdir())
+        except OSError:
+            return []
+        return [p for p in entries if not p.is_symlink() and p.is_file()]
+
+    # writes --------------------------------------------------------------------
+
+    def store_bytes(
+        self,
+        data: bytes,
+        *,
+        kind: str = "generated",
+        mime_type: str | None = None,
+        prompt: str | None = None,
+        params: dict[str, Any] | None = None,
+        model_id: str | None = None,
+        parent_ids: list[str] | None = None,
+        owner: str = LOCAL_OWNER,
+    ) -> ImageRecord:
+        """Write new image bytes under ``YYYY-MM-DD/`` atomically, then insert the row."""
+        probe_mime = mime_type
+        width = height = None
+        try:
+            with PILImage.open(io.BytesIO(data)) as im:
+                width, height = im.size
+                probe_mime = probe_mime or PILImage.MIME.get(im.format or "")
+        except Exception as e:
+            logger.debug("Stored bytes are not a readable image: %s", e)
+        mime = probe_mime or "application/octet-stream"
+        image_id = new_image_id()
+        created = self.clock()
+        local = created.astimezone()
+        name = f"{local:%H%M%S}-{_slug(prompt)}-{image_id[-6:]}{_EXT_FOR_MIME.get(mime, '.bin')}"
+        key = f"{local:%Y-%m-%d}/{name}"
+        self.blobs.write_bytes(key, data)
+        rec = ImageRecord(
+            image_id=image_id,
+            owner=owner,
+            kind=kind,
+            storage_key=key,
+            sha256=hashlib.sha256(data).hexdigest(),
+            mime_type=mime,
+            width=width,
+            height=height,
+            size_bytes=len(data),
+            parent_ids=list(parent_ids or []),
+            prompt=prompt,
+            params=params,
+            model_id=model_id,
+            created_at=format_ts(created),
+            expires_at=self._expires_at(created, kind),
+        )
+        try:
+            self.state.insert_image(rec)
+        except Exception:
+            self.blobs.delete(key)  # the file is ours and has no row: undo
+            raise
+        return rec
+
+    def register_file(
+        self,
+        path: str | os.PathLike[str],
+        *,
+        kind: str = "generated",
+        prompt: str | None = None,
+        params: dict[str, Any] | None = None,
+        model_id: str | None = None,
+        parent_ids: list[str] | None = None,
+        created_at: datetime | None = None,
+        owner: str = LOCAL_OWNER,
+    ) -> ImageRecord:
+        """Give an existing file a handle without moving or copying it."""
+        real = Path(path).expanduser().resolve()
+        if not real.is_file():
+            raise FileNotFoundError(str(path))
+        probe = _probe_image(real)
+        if probe is None:
+            raise ValueError(f"not a readable image: {path}")
+        mime, width, height = probe
+        created = created_at or self.clock()
+        rec = ImageRecord(
+            image_id=new_image_id(),
+            owner=owner,
+            kind=kind,
+            storage_key=self.blobs.key_for(real),
+            sha256=_sha256_file(real),
+            mime_type=mime,
+            width=width,
+            height=height,
+            size_bytes=real.stat().st_size,
+            parent_ids=list(parent_ids or []),
+            prompt=prompt,
+            params=params,
+            model_id=model_id,
+            created_at=format_ts(created),
+            expires_at=self._expires_at(created, kind),
+        )
+        self.state.insert_image(rec)
+        return rec
+
+    # reads ---------------------------------------------------------------------
+
+    def get(self, image_id: str) -> ImageRecord | None:
+        """The live record for a handle, or None if malformed, unknown or expired."""
+        if not is_valid_image_id(image_id):
+            return None
+        self._maybe_purge()
+        rec = self.state.get_image(image_id)
+        if rec is None or rec.is_expired(self.clock()):
+            return None
+        return rec
+
+    def read_image(self, image_id: str) -> tuple[bytes, str] | None:
+        rec = self.get(image_id)
+        if rec is None:
+            return None
+        try:
+            return self.blobs.read_bytes(rec.storage_key), rec.mime_type
+        except (OSError, PathEscapeError) as e:
+            logger.warning("Cannot read %s: %s", image_id, e)
+            return None
+
+    def read_thumbnail(self, image_id: str) -> bytes | None:
+        """512px JPEG thumbnail, created on first use under ``.nanobanana/thumbs/``."""
+        rec = self.get(image_id)
+        if rec is None:
+            return None
+        if rec.thumb_key and self.blobs.exists(rec.thumb_key):
+            return self.blobs.read_bytes(rec.thumb_key)
+        original = self.read_image(image_id)
+        if original is None:
+            return None
+        try:
+            thumb = make_thumbnail(original[0])
+        except Exception as e:
+            logger.warning("Cannot make thumbnail for %s: %s", image_id, e)
+            return None
+        key = f"{STATE_DIRNAME}/thumbs/{image_id}.jpg"
+        self.blobs.write_bytes(key, thumb)
+        self.state.set_thumb_key(image_id, key)
+        return thumb
+
+    def image_object(self, rec: ImageRecord) -> dict[str, Any]:
+        """The public image object (design 3.7). Local profile: includes ``path``."""
+        return {
+            "image_id": rec.image_id,
+            "uri": rec.uri,
+            "mime_type": rec.mime_type,
+            "width": rec.width,
+            "height": rec.height,
+            "size_bytes": rec.size_bytes,
+            "kind": rec.kind,
+            "parent_ids": rec.parent_ids,
+            "created_at": rec.created_at,
+            "expires_at": rec.expires_at,
+            "path": str(self.blobs.path_for_read(rec.storage_key)),
+            "download_url": None,
+        }
+
+    def meta(self, image_id: str) -> dict[str, Any] | None:
+        rec = self.get(image_id)
+        if rec is None:
+            return None
+        try:
+            obj = self.image_object(rec)
+        except PathEscapeError:
+            return None
+        obj.update(
+            {
+                "prompt": rec.prompt,
+                "params": rec.params,
+                "model_id": rec.model_id,
+                "sha256": rec.sha256,
+            }
+        )
+        return obj
+
+    # 0.4.x migration (design 4.7) ------------------------------------------------
+
+    def migrate_legacy(self) -> int:
+        """Import 0.4.x records once; files stay where they are and are never deleted.
+
+        Sources (read-only): ``<root>/images.db`` (Flash path) and
+        ``<root>/temp_images/image_registry.json`` (NB2/Pro path). Only files that
+        still exist and open as images are imported, as ``kind='imported'`` with
+        no expiry. A ``store_meta`` marker makes this run once; the import also
+        skips files that already have a row, so an interrupted run can resume.
+        """
+        if self.state.get_meta(LEGACY_IMPORT_MARKER):
+            return 0
+        candidates = [
+            *self._legacy_db_candidates(self.root / "images.db"),
+            *self._legacy_registry_candidates(self.root / "temp_images" / "image_registry.json"),
+        ]
+        imported = 0
+        with self.state.lock:
+            self.state.begin_immediate()
+            try:
+                if self.state.get_meta(LEGACY_IMPORT_MARKER):  # another process won
+                    self.state.rollback()
+                    return 0
+                seen: set[str] = set()
+                for path, created, prompt, params in candidates:
+                    try:
+                        real = Path(path).expanduser().resolve()
+                    except (OSError, RuntimeError):
+                        continue
+                    if not real.is_file():
+                        continue
+                    key = self.blobs.key_for(real)
+                    if key in seen or self.state.has_storage_key(key):
+                        continue
+                    seen.add(key)
+                    try:
+                        self.register_file(
+                            real,
+                            kind="imported",
+                            prompt=prompt,
+                            params=params,
+                            created_at=created,
+                        )
+                    except (OSError, ValueError) as e:
+                        logger.debug("Skipping legacy file %s: %s", real, e)
+                        continue
+                    imported += 1
+                self.state.set_meta(
+                    LEGACY_IMPORT_MARKER,
+                    json.dumps({"at": format_ts(self.clock()), "imported": imported}),
+                )
+                self.state.commit()
+            except BaseException:
+                self.state.rollback()
+                raise
+        if imported:
+            logger.info("Imported %d image(s) from 0.4.x storage", imported)
+        return imported
+
+    @staticmethod
+    def _legacy_db_candidates(
+        db_path: Path,
+    ) -> list[tuple[str, datetime | None, str | None, dict[str, Any] | None]]:
+        if not db_path.is_file():
+            return []
+        out: list[tuple[str, datetime | None, str | None, dict[str, Any] | None]] = []
+        try:
+            conn = sqlite3.connect(f"{db_path.resolve().as_uri()}?mode=ro", uri=True)
+            try:
+                rows = conn.execute(
+                    "SELECT path, metadata, created_at, parent_file_id FROM images ORDER BY id"
+                ).fetchall()
+            finally:
+                conn.close()
+        except sqlite3.Error as e:
+            logger.warning("Cannot read legacy %s: %s", db_path, e)
+            return []
+        for path, metadata, created_at, parent_file_id in rows:
+            if not path:
+                continue
+            meta = _loads_dict(metadata)
+            if parent_file_id:
+                meta["legacy_parent_file_id"] = parent_file_id
+            out.append((str(path), _parse_legacy_ts(created_at), _prompt_of(meta), meta or None))
+        return out
+
+    @staticmethod
+    def _legacy_registry_candidates(
+        registry_path: Path,
+    ) -> list[tuple[str, datetime | None, str | None, dict[str, Any] | None]]:
+        if not registry_path.is_file():
+            return []
+        try:
+            data = json.loads(registry_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as e:
+            logger.warning("Cannot read legacy %s: %s", registry_path, e)
+            return []
+        if not isinstance(data, dict):
+            return []
+        out: list[tuple[str, datetime | None, str | None, dict[str, Any] | None]] = []
+        for info in data.values():
+            if not isinstance(info, dict) or not info.get("full_path"):
+                continue
+            raw_meta = info.get("metadata")
+            meta: dict[str, Any] = raw_meta if isinstance(raw_meta, dict) else {}
+            created = _parse_legacy_ts(info.get("created_at"))
+            out.append((str(info["full_path"]), created, _prompt_of(meta), meta or None))
+        return out
+
+
+def _loads_dict(value: Any) -> dict[str, Any]:
+    if not value:
+        return {}
+    try:
+        loaded = json.loads(value)
+    except (TypeError, ValueError):
+        return {}
+    return loaded if isinstance(loaded, dict) else {}
+
+
+def _prompt_of(meta: dict[str, Any]) -> str | None:
+    for key in ("prompt", "generation_prompt", "instruction", "edit_instruction"):
+        value = meta.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def _parse_legacy_ts(value: Any) -> datetime | None:
+    """0.4.x used epoch floats (registry) and SQLite CURRENT_TIMESTAMP / isoformat (db)."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, int | float):
+        try:
+            return datetime.fromtimestamp(float(value), UTC)
+        except (OverflowError, OSError, ValueError):
+            return None
+    try:
+        dt = datetime.fromisoformat(str(value))
+    except ValueError:
+        return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=UTC)
