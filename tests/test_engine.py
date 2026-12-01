@@ -1023,8 +1023,57 @@ def test_output_path_taken_name_still_writes_no_thumbnail(tmp_path: Path) -> Non
                                                          "out.png"]
 
 
-def test_storage_root_still_gets_its_thumbnail_without_output_path(tmp_path: Path) -> None:
-    services = fake_services(tmp_path, store=None)
+def test_storage_root_gets_no_sibling_thumbnail_file(tmp_path: Path) -> None:
+    # R-T-P11-008 deviation 5: previews come from .nanobanana/thumbs/, so the engine
+    # no longer writes <stem>_thumb.jpeg next to the image (it outlived deletes).
+    import io
+
+    from PIL import Image as PILImage
+
+    services = fake_services(tmp_path, store=None, models=FakeModels(
+        default=lambda: image_response(png_bytes((600, 300)))))
     result = run(services.engine.generate(tier=ModelTier.NB2, prompt="x"))
-    thumb = result.metadata[0]["thumb_path"]
-    assert thumb and Path(thumb).is_file() and Path(thumb).parent == tmp_path / "out"
+    meta = result.metadata[0]
+    assert meta["thumb_path"] is None
+    files = sorted(p.name for p in (tmp_path / "out").iterdir())
+    assert files == [Path(meta["full_path"]).name]
+    assert not any(name.endswith("_thumb.jpeg") for name in files)
+    preview = result.previews[0]
+    assert preview._mime_type == "image/jpeg"
+    with PILImage.open(io.BytesIO(preview.data)) as im:  # type: ignore[arg-type]
+        assert im.format == "JPEG" and max(im.size) <= 256
+
+
+def test_default_names_differ_for_identical_images_in_the_same_second(tmp_path: Path) -> None:
+    # R-T-P11-008 deviation 6: same second + same bytes used to give the same file
+    # name, so the second call replaced the first file and two handles shared it.
+    from datetime import UTC, datetime
+
+    store = ImageStore(tmp_path / "out")
+    try:
+        services = fake_services(tmp_path, store=store)
+        frozen = datetime(2026, 12, 1, 8, 0, 0, tzinfo=UTC)
+
+        class _Frozen(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:  # type: ignore[override]
+                return frozen
+
+        import nanobanana_mcp_server.engine as engine_mod
+
+        original = engine_mod.datetime
+        engine_mod.datetime = _Frozen  # type: ignore[misc]
+        try:
+            first = run(services.engine.generate(tier=ModelTier.NB2, prompt="x"))
+            second = run(services.engine.generate(tier=ModelTier.NB2, prompt="x"))
+        finally:
+            engine_mod.datetime = original  # type: ignore[misc]
+        a, b = first.metadata[0], second.metadata[0]
+        assert a["full_path"] != b["full_path"]
+        assert Path(a["full_path"]).is_file() and Path(b["full_path"]).is_file()
+        ra, rb = store.get(a["image_id"]), store.get(b["image_id"])
+        assert ra is not None and rb is not None and ra.storage_key != rb.storage_key
+        report = store.delete_images([a["image_id"]], dry_run=False)
+        assert report.files_kept == [] and Path(b["full_path"]).is_file()
+    finally:
+        store.close()

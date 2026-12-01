@@ -20,7 +20,7 @@ from pydantic import Field
 from ..core.exceptions import ToolCallError
 from ..services import services_from
 from ..sources import LOCAL
-from ..store import LOCAL_OWNER, PathEscapeError, is_valid_image_id, parse_ts
+from ..store import LOCAL_OWNER, PathEscapeError, format_ts, is_valid_image_id, parse_ts
 from .image_common import error_for
 
 if TYPE_CHECKING:
@@ -99,8 +99,13 @@ def decode_cursor(cursor: str) -> tuple[str, str]:
     try:
         padded = cursor + "=" * (-len(cursor) % 4)
         value = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")))
+        if not isinstance(value, list) or len(value) != 2:
+            raise ValueError("not a two-item list")
         created_at, image_id = value
-        parse_ts(created_at)
+        if not isinstance(created_at, str) or not isinstance(image_id, str):
+            raise TypeError("not strings")
+        if format_ts(parse_ts(created_at)) != created_at:  # canonical, zero-padded form only
+            raise ValueError("non-canonical timestamp")
         if not is_valid_image_id(image_id):
             raise ValueError("bad image_id")
     except (ValueError, TypeError, UnicodeError, binascii.Error):

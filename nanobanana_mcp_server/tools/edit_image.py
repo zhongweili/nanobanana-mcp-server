@@ -12,8 +12,10 @@ from typing import TYPE_CHECKING, Annotated, Any
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
+from mcp.types import InputRequiredResult
 from pydantic import Field
 
+from ..confirm import open_spend_gate
 from ..core.exceptions import ToolCallError
 from ..services import services_from
 from ..sources import LOCAL, SourceResolver
@@ -73,7 +75,7 @@ async def run_edit(
     preview: str,
     approved_cost_usd: float | None,
     output_path: str | None = None,
-) -> ToolResult:
+) -> ToolResult | InputRequiredResult:
     services = services_from(ctx)
     try:
         registry = services.model_registry()
@@ -96,16 +98,27 @@ async def run_edit(
                          "model_id": None, **request, "source_id": source.image_id,
                          "reference_ids": [r.image_id for r in refs],
                          "approved_cost_usd": approved_cost_usd}
-        result = await services.engine.edit(
-            tier=tier, instruction=instruction, source=source.input_image(), n=n,
-            thinking_level=thinking_level, output_path=output_path,
-            handle_params=handle_params, references=[r.input_image() for r in refs],
-            resolution=resolution, aspect_ratio=aspect_ratio, parent_ids=parent_ids,
-        )
+        gate = await open_spend_gate(ctx, services, tool="edit_image", spec=spec,
+                                     resolution=resolution, n=n,
+                                     approved_cost_usd=approved_cost_usd)
+        if isinstance(gate, InputRequiredResult):
+            return gate  # MRTR: the client asks the user and retries (design 5.3)
+        try:
+            result = await services.engine.edit(
+                tier=tier, instruction=instruction, source=source.input_image(), n=n,
+                thinking_level=thinking_level, output_path=output_path,
+                handle_params=handle_params, references=[r.input_image() for r in refs],
+                resolution=resolution, aspect_ratio=aspect_ratio, parent_ids=parent_ids,
+            )
+        except BaseException:
+            gate.refund()  # design 6.4: a failed call gives the reservation back
+            raise
+        await gate.settle(result)
+        cost = await gate.cost()
         return await asyncio.to_thread(
             build_result, services, result, verb="Edited", spec=spec,
             requested_tier=model_tier, request=request, preview=preview,
-            inputs=[source, *refs], local=local,
+            inputs=[source, *refs], local=local, cost=cost,
         )
     except Exception as e:
         err = error_for(e)
@@ -157,7 +170,7 @@ def register_edit_image_tool(
             approved_cost_usd: Annotated[float | None, cost_field] = None,
             output_path: Annotated[str | None, Field(description=OUTPUT_HELP)] = None,
             _ctx: Context | None = None,
-        ) -> ToolResult:
+        ) -> ToolResult | InputRequiredResult:
             return await run_edit(
                 _ctx, local=True, image=image, instruction=instruction,
                 reference_images=list(reference_images), n=n, model_tier=model_tier,
@@ -181,7 +194,7 @@ def register_edit_image_tool(
             preview: Annotated[Preview, Field(description=PREVIEW_HELP)] = preview_default,
             approved_cost_usd: Annotated[float | None, cost_field] = None,
             _ctx: Context | None = None,
-        ) -> ToolResult:
+        ) -> ToolResult | InputRequiredResult:
             return await run_edit(
                 _ctx, local=False, image=image, instruction=instruction,
                 reference_images=list(reference_images), n=n, model_tier=model_tier,

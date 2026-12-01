@@ -63,10 +63,26 @@ class NanoBananaMCP:
             )
         )
 
+        # Rate limit on generation calls per caller (design 6.4). The limit is read
+        # from the running services, so a server without a spend guard has none.
+        from ..budget import GenerationRateLimit
+
+        self.server.add_middleware(GenerationRateLimit(self._rate_per_minute))
+
         # Register components. No MCP prompts: their content moves to the companion
         # Skill (design 3.10).
         self._register_tools()
         self._register_resources()
+
+    @staticmethod
+    def _rate_per_minute(ctx: Any) -> int:
+        from ..services import services_from
+
+        try:
+            budget = services_from(ctx).budget
+        except RuntimeError:
+            return 0
+        return budget.rate_per_minute if budget is not None else 0
 
     @staticmethod
     def _load_registry(services: "AppServices | None") -> "ModelRegistry":

@@ -325,3 +325,20 @@ async def test_show_output_stats_reports_the_store(compat_app: Any, store: Image
                                            for i in body["recent_image_ids"])
     assert len(body["recent_images"]) == 2
     assert features(stats) == ["show_output_stats"]
+
+
+async def test_upload_never_fetches_a_url_even_when_https_sources_are_on(
+    tmp_path: Path, store: ImageStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R-T-P11-008 P3-3: upload_file is a local import (openWorldHint false).
+    import socket
+
+    def no_network(*args: Any, **kwargs: Any) -> Any:
+        raise AssertionError("upload_file resolved a host name")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_network)
+    server, _ = tool_app(tmp_path, store=store, compat="0.4", allow_https_sources=True)
+    result = await call(server, "upload_file", {"path": "https://images.example/a.png"})
+    assert error_of(result)["code"] == "source_not_allowed"
+    assert features(result) == ["upload_file"]
+    assert store.usage() == (0, 0)

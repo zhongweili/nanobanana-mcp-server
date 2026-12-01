@@ -132,7 +132,7 @@
               }
             ],
             "default": null,
-            "description": "Spend (USD) the user already approved for this call; only needed when the client cannot show a confirmation. Accepted but not enforced yet."
+            "description": "Spend (USD) the user already approved for this call. Only needed when a call returned confirmation_required (the client cannot show a confirmation): ask the user, then retry with at least the estimated amount. It never lifts the daily or monthly spending limits."
           },
           "aspect_ratio": {
             "anyOf": [
@@ -511,7 +511,7 @@
               }
             ],
             "default": null,
-            "description": "Spend (USD) the user already approved for this call; only needed when the client cannot show a confirmation. Accepted but not enforced yet."
+            "description": "Spend (USD) the user already approved for this call. Only needed when a call returned confirmation_required (the client cannot show a confirmation): ask the user, then retry with at least the estimated amount. It never lifts the daily or monthly spending limits."
           },
           "aspect_ratio": {
             "anyOf": [

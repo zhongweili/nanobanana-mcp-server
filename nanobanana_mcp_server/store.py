@@ -27,6 +27,7 @@ never anything inside ``.nanobanana/`` other than the row's own thumbnail.
 
 from __future__ import annotations
 
+import contextlib
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 import hashlib
@@ -313,9 +314,11 @@ class StateStore:
             ).fetchall()
         return [_row_to_record(row) for row in rows]
 
-    def delete_image(self, image_id: str) -> None:
+    def delete_image(self, image_id: str) -> bool:
+        """Delete one row; False if no row had this ID (already deleted elsewhere)."""
         with self._lock:
-            self._conn.execute("DELETE FROM images WHERE image_id = ?", (image_id,))
+            cur = self._conn.execute("DELETE FROM images WHERE image_id = ?", (image_id,))
+        return cur.rowcount > 0
 
     def set_thumb_key(self, image_id: str, thumb_key: str | None) -> None:
         with self._lock:
@@ -336,14 +339,16 @@ class StateStore:
             ).fetchall()
         return [_row_to_record(r) for r in rows]
 
-    def count_other_refs(self, storage_key: str, image_id: str) -> int:
-        """Rows other than ``image_id`` that still point at ``storage_key``."""
+    def count_other_refs(
+        self, storage_key: str, image_id: str, *, exclude: Iterable[str] = ()
+    ) -> int:
+        """Rows other than ``image_id`` (and ``exclude``) that still point at ``storage_key``."""
+        skip = {image_id, *exclude}
         with self._lock:
-            row = self._conn.execute(
-                "SELECT COUNT(*) FROM images WHERE storage_key = ? AND image_id != ?",
-                (storage_key, image_id),
-            ).fetchone()
-        return int(row[0])
+            rows = self._conn.execute(
+                "SELECT image_id FROM images WHERE storage_key = ?", (storage_key,)
+            ).fetchall()
+        return sum(1 for row in rows if row[0] not in skip)
 
     def has_storage_key(self, storage_key: str) -> bool:
         with self._lock:
@@ -427,6 +432,75 @@ class StateStore:
                 "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 (key, value),
             )
+
+    # spend_ledger (design 6.4; read and written through budget.SpendLedger) -----
+
+    def spend_total(self, since: str, owner: str | None = None) -> float:
+        """Estimated USD booked at or after ``since`` (UTC ts), for ``owner`` or everyone."""
+        sql = "SELECT COALESCE(SUM(est_usd), 0) FROM spend_ledger WHERE ts >= ?"
+        params: list[Any] = [since]
+        if owner is not None:
+            sql += " AND owner = ?"
+            params.append(owner)
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+        return float(row[0])
+
+    def reserve_spend(
+        self,
+        *,
+        ts: str,
+        owner: str,
+        model_id: str,
+        images: int,
+        est_usd: float,
+        tool: str,
+        checks: list[tuple[str | None, str, float]],
+    ) -> tuple[int | None, tuple[int, float] | None]:
+        """Book ``est_usd`` unless it would pass a cap, in one ``BEGIN IMMEDIATE`` transaction.
+
+        ``checks`` are ``(owner or None for everyone, window start, cap)``. Returns
+        ``(row id, None)`` when booked, or ``(None, (index of the cap, spent))``.
+        The write lock is taken before the sums are read, so two processes (or
+        threads) can never both pass the same remaining amount.
+        """
+        with self._lock:
+            self.begin_immediate()
+            try:
+                for index, (who, since, cap) in enumerate(checks):
+                    sql = "SELECT COALESCE(SUM(est_usd), 0) FROM spend_ledger WHERE ts >= ?"
+                    params: list[Any] = [since]
+                    if who is not None:
+                        sql += " AND owner = ?"
+                        params.append(who)
+                    spent = float(self._conn.execute(sql, params).fetchone()[0])
+                    if spent + est_usd > cap + 1e-9:
+                        self.rollback()
+                        return None, (index, spent)
+                cur = self._conn.execute(
+                    "INSERT INTO spend_ledger(ts, owner, model_id, images, est_usd, tool) "
+                    "VALUES (?, ?, ?, ?, ?, ?)",
+                    (ts, owner, model_id, images, est_usd, tool),
+                )
+                self.commit()
+            except BaseException:
+                with contextlib.suppress(sqlite3.Error):
+                    self.rollback()
+                raise
+        return int(cur.lastrowid or 0), None
+
+    def update_spend(self, entry_id: int, *, images: int, est_usd: float,
+                     model_id: str | None) -> None:
+        with self._lock:
+            self._conn.execute(
+                "UPDATE spend_ledger SET images = ?, est_usd = ?, "
+                "model_id = COALESCE(?, model_id) WHERE id = ?",
+                (images, est_usd, model_id, entry_id),
+            )
+
+    def delete_spend(self, entry_id: int) -> None:
+        with self._lock:
+            self._conn.execute("DELETE FROM spend_ledger WHERE id = ?", (entry_id,))
 
     # model_status (design 7.3; read and written through models.ModelStatusBook) --
 
@@ -700,6 +774,15 @@ def is_managed_copy(rec: ImageRecord) -> bool:
     return m is not None and m.group(1) == rec.image_id[-6:]
 
 
+def own_thumb_key(rec: ImageRecord) -> bool:
+    """True if ``rec.thumb_key`` is this handle's own thumbnail (``.nanobanana/thumbs/<id>.jpg``).
+
+    ``read_thumbnail`` only ever writes that key; any other value (an edited row
+    pointing at another image's thumbnail) is left alone by every delete.
+    """
+    return rec.thumb_key == f"{STATE_DIRNAME}/thumbs/{rec.image_id}.jpg"
+
+
 @dataclass
 class DeleteReport:
     """Outcome of ``ImageStore.delete_images`` (the ``delete_images`` tool result)."""
@@ -803,12 +886,14 @@ class ImageStore:
 
     def _delete_record(self, rec: ImageRecord) -> None:
         with self.state.lock:
-            self.state.delete_image(rec.image_id)
+            if not self.state.delete_image(rec.image_id):
+                return  # already gone (another process or a concurrent delete)
             # Another live row may share the file (never the case today, but cheap
             # to guard); only then would deleting it break a valid handle.
             if self.state.count_other_refs(rec.storage_key, rec.image_id) == 0:
                 self.blobs.delete(rec.storage_key)
-        self.blobs.delete_thumb(rec.thumb_key)
+        if own_thumb_key(rec):
+            self.blobs.delete_thumb(rec.thumb_key)
 
     def check_consistency(self) -> dict[str, int]:
         """Drop rows whose file is gone; clean orphans inside ``.nanobanana/`` only.
@@ -822,7 +907,8 @@ class ImageStore:
             if not self.blobs.exists(rec.storage_key):
                 logger.info("Dropping %s: file %s is missing", rec.image_id, rec.storage_key)
                 self.state.delete_image(rec.image_id)
-                self.blobs.delete_thumb(rec.thumb_key)
+                if own_thumb_key(rec):
+                    self.blobs.delete_thumb(rec.thumb_key)
                 stale_rows += 1
             elif rec.thumb_key and not self.blobs.thumb_exists(rec.thumb_key):
                 self.state.set_thumb_key(rec.image_id, None)
@@ -1109,8 +1195,17 @@ class ImageStore:
                     targets.append(rec)
         elif cutoff is not None:
             targets = self.state.images_created_before(owner, cutoff, now)
+        # IDs this batch has already handled. A dry run leaves their rows in place,
+        # so they are excluded from "another row shares the file" exactly as the real
+        # run's deletes would exclude them: both runs then report the same result.
+        handled: set[str] = set()
         for rec in targets:
-            freed, kept = self._delete_handle(rec, dry_run=dry_run)
+            outcome = self._delete_handle(rec, dry_run=dry_run, handled=handled)
+            if outcome is None:
+                report.not_found.append(rec.image_id)  # deleted concurrently
+                continue
+            handled.add(rec.image_id)
+            freed, kept = outcome
             report.deleted.append(rec.image_id)
             report.freed_bytes += freed
             if kept:
@@ -1120,23 +1215,44 @@ class ImageStore:
                         report.freed_bytes)
         return report
 
-    def _delete_handle(self, rec: ImageRecord, *, dry_run: bool) -> tuple[int, bool]:
-        """Remove one row and what it owns; (bytes freed, whether its file stays)."""
+    def _delete_handle(
+        self, rec: ImageRecord, *, dry_run: bool, handled: set[str] | None = None
+    ) -> tuple[int, bool] | None:
+        """Remove one row and what it owns; (bytes freed, whether its file stays).
+
+        None when the row was already gone (deleted by another process or call):
+        nothing is removed then. A real delete runs the row delete and the shared
+        file check in one ``BEGIN IMMEDIATE`` transaction, so no other process can
+        add or drop a row pointing at the same file in between.
+        """
         freed = 0
         removed_original = False
+        handled = handled or set()
         with self.state.lock:
             if not dry_run:
-                self.state.delete_image(rec.image_id)
-            parts = PurePosixPath(rec.storage_key).parts
-            in_state_dir = bool(parts) and parts[0].casefold() == STATE_DIRNAME.casefold()
-            shared = self.state.count_other_refs(rec.storage_key, rec.image_id) > 0
-            if self.owns_file(rec) and not in_state_dir and not shared and self._inside(rec):
-                size = self.blobs.remove(rec.storage_key, dry_run=dry_run)
-                if size is not None:
-                    freed += size
-                    removed_original = True
-        thumb = self.blobs.remove_thumb(rec.thumb_key, dry_run=dry_run) if rec.thumb_key else None
-        freed += thumb or 0
+                self.state.begin_immediate()
+            try:
+                if not dry_run and not self.state.delete_image(rec.image_id):
+                    self.state.rollback()
+                    return None
+                parts = PurePosixPath(rec.storage_key).parts
+                in_state_dir = bool(parts) and parts[0].casefold() == STATE_DIRNAME.casefold()
+                shared = self.state.count_other_refs(rec.storage_key, rec.image_id,
+                                                     exclude=handled) > 0
+                if self.owns_file(rec) and not in_state_dir and not shared and self._inside(rec):
+                    size = self.blobs.remove(rec.storage_key, dry_run=dry_run)
+                    if size is not None:
+                        freed += size
+                        removed_original = True
+                if not dry_run:
+                    self.state.commit()
+            except BaseException:
+                if not dry_run:
+                    with contextlib.suppress(sqlite3.Error):
+                        self.state.rollback()
+                raise
+        if own_thumb_key(rec):
+            freed += self.blobs.remove_thumb(rec.thumb_key, dry_run=dry_run) or 0
         kept = not removed_original and self._present(rec.storage_key)
         return freed, kept
 
@@ -1151,9 +1267,17 @@ class ImageStore:
         return True
 
     def _present(self, key: str) -> bool:
-        """Something (file or link) is still at ``key`` under the root."""
+        """Something (file or link) is still at ``key`` under the root.
+
+        A key that leaves the root lexically (absolute, or ``..`` past the root) is
+        never looked up: its file was not touched, so it counts as kept.
+        """
         # Lexically normalised, so "sub/../x" counts even when "sub" does not exist.
-        return os.path.lexists(os.path.normpath(os.path.join(self.root, key)))
+        target = os.path.normpath(os.path.join(self.root, key))
+        root = os.path.normpath(str(self.root))
+        if os.path.isabs(key) or os.path.commonpath([root, target]) != root or target == root:
+            return True
+        return os.path.lexists(target)
 
     # 0.4.x migration (design 4.7) ------------------------------------------------
 

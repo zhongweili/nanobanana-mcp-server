@@ -237,6 +237,11 @@ def _cursor(value: Any) -> str:
     _cursor(["yesterday", "img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A"]),
     _cursor(["2026-11-01T12:00:00Z", "img_../../state.db"]),
     _cursor(["2026-11-01T12:00:00Z", "img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", "extra"]),
+    # R-T-P11-008 P3-4: only the canonical two-string list is a cursor.
+    _cursor(["2026-1-1T1:2:3Z", "img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A"]),
+    _cursor({"2026-11-01T12:00:00Z": 1, "img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A": 2}),
+    _cursor([20261101, "img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A"]),
+    _cursor(["2026-11-01T12:00:00Z", ["img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A"]]),
 ])
 async def test_bad_cursor_is_invalid_argument_without_echo(app: Any, cursor: str) -> None:
     result = await call(app, "list_images", {"cursor": cursor})
@@ -637,3 +642,172 @@ async def test_without_a_store_nothing_is_deleted_with_a_warning(tmp_path: Path)
     body = result.structured_content
     assert (body["deleted"], body["not_found"]) == ([], [image_id])
     assert "unavailable" in body["warnings"][0]
+
+
+# --- R-T-P11-008 carry-over fixes (0.6 T8) ---------------------------------------------------
+
+
+def _shared_pair(store: ImageStore, root: Path) -> tuple[Path, str, str]:
+    path = root / "shared.png"
+    path.write_bytes(png_bytes())
+    first = store.register_file(path, kind="generated")
+    second = store.register_file(path, kind="generated")
+    return path, first.image_id, second.image_id
+
+
+def _outcome(report: DeleteReport) -> dict[str, Any]:
+    return {k: v for k, v in report.__dict__.items() if k != "dry_run"}
+
+
+@pytest.mark.parametrize("by_age", [False, True], ids=["by-id", "by-age"])
+def test_dry_run_matches_the_real_run_for_a_file_shared_in_one_batch(
+    store: ImageStore, root: Path, clock: Clock, by_age: bool
+) -> None:
+    # P2-1: the dry run said "both files kept, 0 bytes" while the real run unlinked it.
+    path, first, second = _shared_pair(store, root)
+    clock.advance(days=3)
+    args: dict[str, Any] = {"older_than_days": 1} if by_age else {"image_ids": [first, second]}
+    dry = store.delete_images(**args, dry_run=True)
+    assert path.is_file() and store.get(first) and store.get(second)
+    real = store.delete_images(**args, dry_run=False)
+    assert _outcome(dry) == _outcome(real)
+    assert sorted(real.deleted) == sorted([first, second])
+    assert real.freed_bytes == len(png_bytes()) and len(real.files_kept) == 1
+    assert not path.exists()
+
+
+def test_state_delete_image_reports_whether_a_row_was_deleted(store: ImageStore) -> None:
+    rec = store.store_bytes(png_bytes(), prompt="x")
+    assert store.state.delete_image(rec.image_id) is True
+    assert store.state.delete_image(rec.image_id) is False
+
+
+def test_a_row_deleted_elsewhere_meanwhile_is_not_found_and_keeps_its_file(
+    store: ImageStore, root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # P2-2: another process deleting the same row between the lookup and the delete.
+    from nanobanana_mcp_server.store import StateStore
+
+    rec = store.store_bytes(png_bytes(), prompt="x")
+    other = StateStore(store.state.db_path)
+    real_get = store.get
+
+    def get_then_lose_the_race(image_id: str) -> Any:
+        found = real_get(image_id)
+        other.delete_image(image_id)
+        return found
+
+    monkeypatch.setattr(store, "get", get_then_lose_the_race)
+    try:
+        report = store.delete_images([rec.image_id], dry_run=False)
+    finally:
+        other.close()
+    assert report.deleted == [] and report.not_found == [rec.image_id]
+    assert report.freed_bytes == 0
+    assert (root / rec.storage_key).is_file()
+
+
+def test_two_connections_deleting_handles_of_one_file_remove_it_exactly_once(
+    root: Path, clock: Clock
+) -> None:
+    # P2-2: row delete and the shared-file check share one BEGIN IMMEDIATE transaction,
+    # so two processes cannot both see "another row still uses it" and orphan the file.
+    import threading
+
+    a = ImageStore(root, clock=clock)
+    b = ImageStore(root, clock=clock)
+    try:
+        path, first, second = _shared_pair(a, root)
+        barrier = threading.Barrier(2)
+        reports: dict[str, DeleteReport] = {}
+
+        def run(name: str, s: ImageStore, image_id: str) -> None:
+            barrier.wait()
+            reports[name] = s.delete_images([image_id], dry_run=False)
+
+        threads = [threading.Thread(target=run, args=("a", a, first)),
+                   threading.Thread(target=run, args=("b", b, second))]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        assert not path.exists()
+        assert reports["a"].freed_bytes + reports["b"].freed_bytes == len(png_bytes())
+        assert reports["a"].deleted == [first] and reports["b"].deleted == [second]
+    finally:
+        a.close()
+        b.close()
+
+
+def test_a_forged_thumb_key_of_another_image_is_not_deleted(store: ImageStore,
+                                                            root: Path) -> None:
+    # P3-1: only the row's own .nanobanana/thumbs/<image_id>.jpg goes with it.
+    victim = store.store_bytes(png_bytes(), prompt="victim")
+    store.read_thumbnail(victim.image_id)
+    victim_thumb = store.get(victim.image_id).thumb_key
+    mine = store.store_bytes(png_bytes((9, 9)), prompt="mine")
+    store.state.set_thumb_key(mine.image_id, victim_thumb)
+    dry = store.delete_images([mine.image_id], dry_run=True)
+    report = store.delete_images([mine.image_id], dry_run=False)
+    assert _outcome(dry) == _outcome(report)
+    assert report.deleted == [mine.image_id]
+    assert (root / victim_thumb).is_file()
+    assert store.read_thumbnail(victim.image_id) is not None
+
+
+def test_own_thumbnail_still_goes_with_its_row(store: ImageStore, root: Path) -> None:
+    rec = store.store_bytes(png_bytes(), prompt="x")
+    store.read_thumbnail(rec.image_id)
+    thumb = root / ".nanobanana" / "thumbs" / f"{rec.image_id}.jpg"
+    assert thumb.is_file()
+    store.delete_images([rec.image_id], dry_run=False)
+    assert not thumb.exists()
+
+
+def test_expiry_purge_keeps_a_forged_thumb_key_of_another_image(root: Path,
+                                                                 clock: Clock) -> None:
+    s = ImageStore(root, retention_days=1, clock=clock)
+    try:
+        victim = s.register_file(_write(root / "keep.png"), kind="imported")  # never expires
+        s.read_thumbnail(victim.image_id)
+        victim_thumb = s.get(victim.image_id).thumb_key
+        old = s.store_bytes(png_bytes((9, 9)), prompt="old")
+        s.state.set_thumb_key(old.image_id, victim_thumb)
+        clock.advance(days=2)
+        assert s.purge_expired() == 1
+        assert (root / victim_thumb).is_file()
+    finally:
+        s.close()
+
+
+def _write(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(png_bytes())
+    return path
+
+
+@pytest.mark.parametrize("make_key", [
+    lambda victim: str(victim),  # absolute
+    lambda victim: "../user/victim.png",
+    lambda victim: "sub/../../user/victim.png",
+])
+def test_keys_outside_the_root_are_never_looked_up(
+    store: ImageStore, root: Path, outside: Path, make_key: Any,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # P3-2: _present must not lstat paths outside the storage root.
+    victim = outside / "victim.png"
+    victim.write_bytes(b"precious")
+    image_id = forged_row(store, make_key(victim))
+    looked_up: list[str] = []
+    real_lexists = os.path.lexists
+
+    def spy(path: Any) -> bool:
+        looked_up.append(os.fspath(path))
+        return real_lexists(path)
+
+    monkeypatch.setattr(os.path, "lexists", spy)
+    report = store.delete_images([image_id], dry_run=False)
+    assert report.files_kept == [image_id] and report.freed_bytes == 0
+    assert all(Path(p).resolve().is_relative_to(root.resolve()) for p in looked_up)
+    assert victim.read_bytes() == b"precious"

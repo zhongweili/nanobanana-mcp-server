@@ -13,8 +13,10 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
+from mcp.types import InputRequiredResult
 from pydantic import Field
 
+from ..confirm import open_spend_gate
 from ..core.exceptions import ToolCallError
 from ..services import services_from
 from ..sources import LOCAL, SourceResolver
@@ -92,7 +94,7 @@ async def run_generate(
     preview: str,
     approved_cost_usd: float | None,
     output_path: str | None = None,
-) -> ToolResult:
+) -> ToolResult | InputRequiredResult:
     services = services_from(ctx)
     try:
         registry = services.model_registry()
@@ -111,22 +113,32 @@ async def run_generate(
         parent_ids = [r.image_id for r in refs if r.image_id]
         request = {"n_requested": n, "resolution": resolution, "aspect_ratio": aspect_ratio,
                    "thinking_level": thinking_level, "grounding": enable_grounding}
-        # approved_cost_usd is accepted for the T8 spend guard; it changes nothing yet.
         handle_params = {"tool": "generate_image", "requested_tier": model_tier,
                          "model_tier": tier, "model_id": None, **request,
                          "negative_prompt": negative_prompt, "reference_ids": parent_ids,
                          "approved_cost_usd": approved_cost_usd}
-        result = await services.engine.generate(
-            tier=tier, prompt=prompt, n=n, negative_prompt=negative_prompt,
-            input_images=[r.input_image() for r in refs], aspect_ratio=aspect_ratio,
-            resolution=resolution, thinking_level=thinking_level,
-            enable_grounding=enable_grounding, output_path=output_path,
-            handle_params=handle_params, parent_ids=parent_ids,
-        )
+        gate = await open_spend_gate(ctx, services, tool="generate_image", spec=spec,
+                                     resolution=resolution, n=n,
+                                     approved_cost_usd=approved_cost_usd)
+        if isinstance(gate, InputRequiredResult):
+            return gate  # MRTR: the client asks the user and retries (design 5.3)
+        try:
+            result = await services.engine.generate(
+                tier=tier, prompt=prompt, n=n, negative_prompt=negative_prompt,
+                input_images=[r.input_image() for r in refs], aspect_ratio=aspect_ratio,
+                resolution=resolution, thinking_level=thinking_level,
+                enable_grounding=enable_grounding, output_path=output_path,
+                handle_params=handle_params, parent_ids=parent_ids,
+            )
+        except BaseException:
+            gate.refund()  # design 6.4: a failed call gives the reservation back
+            raise
+        await gate.settle(result)
+        cost = await gate.cost()
         return await asyncio.to_thread(
             build_result, services, result, verb="Generated", spec=spec,
             requested_tier=model_tier, request=request, preview=preview, inputs=refs,
-            local=local,
+            local=local, cost=cost,
         )
     except Exception as e:
         err = error_for(e)
@@ -181,7 +193,7 @@ def register_generate_image_tool(
             approved_cost_usd: Annotated[float | None, cost_field] = None,
             output_path: Annotated[str | None, Field(description=OUTPUT_HELP)] = None,
             _ctx: Context | None = None,
-        ) -> ToolResult:
+        ) -> ToolResult | InputRequiredResult:
             return await run_generate(
                 _ctx, local=True, prompt=prompt, n=n, model_tier=model_tier,
                 resolution=resolution, aspect_ratio=aspect_ratio,
@@ -206,7 +218,7 @@ def register_generate_image_tool(
             preview: Annotated[Preview, Field(description=PREVIEW_HELP)] = preview_default,
             approved_cost_usd: Annotated[float | None, cost_field] = None,
             _ctx: Context | None = None,
-        ) -> ToolResult:
+        ) -> ToolResult | InputRequiredResult:
             return await run_generate(
                 _ctx, local=False, prompt=prompt, n=n, model_tier=model_tier,
                 resolution=resolution, aspect_ratio=aspect_ratio,

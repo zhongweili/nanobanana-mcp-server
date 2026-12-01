@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from fastmcp.tools.base import ToolResult
 from mcp.types import ImageContent, ResourceLink, TextContent
 
+from ..budget import estimate_cost
 from ..core.exceptions import (
     GeminiCallError,
     ModelUnavailableError,
@@ -85,8 +86,10 @@ PREVIEW_HELP: Final = (
     "back to thumbnails above the size limit) or 'none'."
 )
 COST_HELP: Final = (
-    "Spend (USD) the user already approved for this call; only needed when the client "
-    "cannot show a confirmation. Accepted but not enforced yet."
+    "Spend (USD) the user already approved for this call. Only needed when a call "
+    "returned confirmation_required (the client cannot show a confirmation): ask the "
+    "user, then retry with at least the estimated amount. It never lifts the daily or "
+    "monthly spending limits."
 )
 OUTPUT_HELP: Final = (
     "Also save a copy at this local file or directory (ending with '/'). The file name "
@@ -312,11 +315,6 @@ def _preview_blocks(services: AppServices, metas: list[dict[str, Any]], preview:
     return blocks
 
 
-def estimate_cost(spec: TierSpec, resolution: str | None, images: int) -> float | None:
-    price = spec.price_usd.get(resolution or "1k")
-    return None if price is None else round(price * images, 4)
-
-
 def build_result(
     services: AppServices,
     result: EngineResult,
@@ -328,8 +326,9 @@ def build_result(
     preview: str,
     inputs: Sequence[ResolvedSource],
     local: bool,
+    cost: dict[str, Any] | None = None,
 ) -> ToolResult:
-    """Blocking (reads files): run it in a thread."""
+    """Blocking (reads files): run it in a thread. ``cost`` comes from the spend gate."""
     metas = result.metadata
     warnings = list(result.warnings)
     if result.errors:
@@ -369,8 +368,9 @@ def build_result(
         "model": {"tier": result.tier, "model_id": result.model_id,
                   "requested_tier": requested_tier, "fallback_from": result.fallback_from},
         "request": {**request, "n_returned": len(images)},
-        "cost": {"estimated_usd": estimate_cost(spec, request.get("resolution"), len(images)),
-                 "confirmed": False, "budget_remaining_usd": None},
+        "cost": cost or {"estimated_usd": estimate_cost(spec, request.get("resolution"),
+                                                        len(images)),
+                         "confirmed": False, "budget_remaining_usd": None},
         "inputs": [src.as_dict() for src in inputs],
         "warnings": warnings,
     }

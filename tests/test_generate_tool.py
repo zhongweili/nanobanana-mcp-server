@@ -311,7 +311,9 @@ async def test_fallback_is_reported_in_model_fallback_from(tmp_path: Path, store
     assert "Warning: Model fallback" in result.content[0].text
 
 
-async def test_approved_cost_is_accepted_and_not_enforced(tmp_path: Path, store) -> None:
+async def test_approved_cost_without_a_spend_guard_changes_nothing(tmp_path: Path, store) -> None:
+    # Services built by hand have no BudgetPolicy (the guard is tested in test_budget.py
+    # and test_confirm.py); the schema still rejects a negative amount.
     server, _ = tool_app(tmp_path, store=store)
     result = await call(server, {"prompt": "x", "approved_cost_usd": 0.0})
     assert not result.is_error

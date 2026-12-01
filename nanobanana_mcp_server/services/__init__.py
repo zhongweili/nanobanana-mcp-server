@@ -18,6 +18,7 @@ import math
 import os
 from typing import TYPE_CHECKING, Any
 
+from ..budget import BudgetPolicy
 from ..config.settings import (
     FlashImageConfig,
     GeminiConfig,
@@ -66,6 +67,9 @@ class AppServices:
     shutdown_timeout: float = SHUTDOWN_TIMEOUT_SECONDS
     # Model registry (design 7.2); None in tests that build the engine by hand.
     registry: ModelRegistry | None = None
+    # Spend guard (design 6.4): caps, confirmation threshold, rate limit. None turns
+    # it off (tests that build services by hand); build_services always sets it.
+    budget: BudgetPolicy | None = None
     _owns_store: bool = field(default=False, init=False, repr=False)
     _purge_task: asyncio.Task[None] | None = field(default=None, init=False, repr=False)
     _source_policy: SourcePolicy | None = field(default=None, init=False, repr=False)
@@ -213,14 +217,19 @@ def build_services(
     *,
     selection_config: ModelSelectionConfig | None = None,
     registry: ModelRegistry | None = None,
+    budget: BudgetPolicy | None = None,
 ) -> AppServices:
     """Construct the services once (app factory). Opens nothing and calls no network.
 
     ``gemini_config`` is accepted for callers of the 0.5 signature; since 0.6 T7
     removed the Files API services nothing reads it (each tier has its own config).
+    The spend guard comes from ``budget`` or, by default, the environment for the
+    server's profile (``BudgetPolicy.from_env``; invalid values stop the server).
     """
     del gemini_config
     registry = registry or load_registry()
+    policy = budget or BudgetPolicy.from_env(server_config.profile)
+    logger.info(f"Spend guard: {policy.describe()}")
     out_dir = server_config.image_output_dir
     progress = ProgressTracker()
 
@@ -243,6 +252,7 @@ def build_services(
             selection_config or ModelSelectionConfig.from_env(), model_configs, registry=registry
         ),
         registry=registry,
+        budget=policy,
         progress=progress,
         store_opener=lambda: ImageStore.open(out_dir, retention_days=retention_days_from_env()),
     )

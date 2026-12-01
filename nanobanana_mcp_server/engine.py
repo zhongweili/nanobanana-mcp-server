@@ -19,7 +19,7 @@ from io import BytesIO
 import logging
 import mimetypes
 import os
-from pathlib import Path
+import secrets
 import tempfile
 from typing import TYPE_CHECKING, Any
 import weakref
@@ -37,7 +37,7 @@ from .core.exceptions import (
 )
 from .models import ModelStatusBook
 from .store import PathEscapeError
-from .utils.image_utils import create_thumbnail, thumbnail_bytes, validate_image_format
+from .utils.image_utils import thumbnail_bytes, validate_image_format
 from .utils.validation_utils import resolve_output_path, validate_aspect_ratio_string
 
 if TYPE_CHECKING:
@@ -566,7 +566,10 @@ class ImageEngine:
                 meta["edit_index"] = overall
             ts = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
             digest = hashlib.md5(data, usedforsecurity=False).hexdigest()[:8]
-            default_name = f"{name_for(response_index, image_index, digest, ts)}.{fmt}"
+            # A random suffix: two calls in the same second returning the same bytes
+            # must not write (and replace) the same file, nor share it between handles.
+            unique = secrets.token_hex(4)
+            default_name = f"{name_for(response_index, image_index, digest, ts)}_{unique}.{fmt}"
             images.append(
                 self._persist_one(
                     data,
@@ -610,20 +613,14 @@ class ImageEngine:
         else:
             _write_atomic(full_path, data)
 
+        # The preview is made in memory: no ``_thumb.jpeg`` is written next to the
+        # image (the caller's directory or the storage root). The tools' previews
+        # come from the store's own thumbnails (``.nanobanana/thumbs/``).
         thumb_path: str | None = None
         try:
-            if output_path:
-                # The caller's directory gets only the image itself: no sibling
-                # ``_thumb.jpeg`` that could overwrite a file or follow a symlink.
-                preview = MCPImage(data=thumbnail_bytes(data, size=THUMBNAIL_SIZE),
-                                   format="jpeg")
-            else:
-                thumb_path = f"{os.path.splitext(full_path)[0]}_thumb.jpeg"
-                create_thumbnail(full_path, thumb_path, size=THUMBNAIL_SIZE)
-                preview = MCPImage(data=Path(thumb_path).read_bytes(), format="jpeg")
+            preview = MCPImage(data=thumbnail_bytes(data, size=THUMBNAIL_SIZE), format="jpeg")
         except (ImageProcessingError, OSError) as e:
             logger.warning(f"Thumbnail creation failed, using full image: {e}")
-            thumb_path = None
             preview = MCPImage(data=data, format=fmt)
 
         meta.update(

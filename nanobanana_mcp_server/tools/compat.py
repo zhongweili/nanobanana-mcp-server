@@ -24,6 +24,7 @@ Mapping (design 10.4):
 
 import asyncio
 from collections.abc import Sequence
+import dataclasses
 import json
 import logging
 from pathlib import Path
@@ -31,7 +32,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final
 
 from fastmcp import Context, FastMCP
 from fastmcp.tools.base import ToolResult
-from mcp.types import TextContent
+from mcp.types import InputRequiredResult, TextContent
 from pydantic import Field
 
 from ..core.deprecations import deprecation_notice, generate_image_deprecations
@@ -103,7 +104,7 @@ async def run_legacy_generate(ctx: Any, *, prompt: str, n: int, negative_prompt:
                               file_id: str | None, mode: str, model_tier: str | None,
                               resolution: str | None, thinking_level: str | None,
                               aspect_ratio: str | None, output_path: str | None,
-                              return_full_image: bool | None) -> ToolResult:
+                              return_full_image: bool | None) -> ToolResult | InputRequiredResult:
     services = services_from(ctx)
     notices = generate_image_deprecations(file_id=file_id, mode=mode,
                                           system_instruction=system_instruction)
@@ -158,6 +159,8 @@ async def run_legacy_generate(ctx: Any, *, prompt: str, n: int, negative_prompt:
             raise
         logger.info("compat generate_image failed: %s", getattr(e, "code", type(e).__name__))
         return _with_notices(err, notices)
+    if isinstance(result, InputRequiredResult):
+        return result  # spend confirmation round (design 5.3), passed through unchanged
     extra: dict[str, Any] = {"mode": detected}
     if not result.is_error:
         sc = result.structured_content or {}
@@ -168,7 +171,7 @@ async def run_legacy_generate(ctx: Any, *, prompt: str, n: int, negative_prompt:
     return _with_notices(result, notices, extra)
 
 
-async def run_generate_compat(ctx: Any, **kwargs: Any) -> ToolResult:
+async def run_generate_compat(ctx: Any, **kwargs: Any) -> ToolResult | InputRequiredResult:
     return await run_generate(ctx, local=True, enable_grounding=False, approved_cost_usd=None,
                               **kwargs)
 
@@ -227,7 +230,9 @@ def register_compat_generate_tool(server: FastMCP, tiers: Sequence[str] | None =
     ) -> ToolResult:
         del enable_grounding  # a no-op in 0.5 too
         paths = [p for p in (input_image_path_1, input_image_path_2, input_image_path_3) if p]
-        return await run_legacy_generate(
+        # A spend confirmation round returns an InputRequiredResult (FastMCP passes it
+        # through); the annotation stays ToolResult so the 0.4 schema has no outputSchema.
+        return await run_legacy_generate(  # type: ignore[return-value]
             _ctx, prompt=prompt, n=n, negative_prompt=negative_prompt,
             system_instruction=system_instruction, paths=paths, file_id=file_id, mode=mode,
             model_tier=model_tier, resolution=resolution, thinking_level=thinking_level,
@@ -240,7 +245,10 @@ async def run_upload(ctx: Any, *, path: str, display_name: str | None) -> ToolRe
     services = services_from(ctx)
     notices = [deprecation_notice("upload_file")]
     try:
-        resolver = SourceResolver(services.store, services.source_policy())
+        # A local import only (openWorldHint false): never fetch a URL, even when the
+        # 0.6 tools may (NANOBANANA_ALLOW_HTTPS_SOURCES).
+        policy = dataclasses.replace(services.source_policy(), allow_https=False)
+        resolver = SourceResolver(services.store, policy)
         src = await asyncio.to_thread(resolver.resolve, path, "path")
     except Exception as e:
         err = error_for(e)
