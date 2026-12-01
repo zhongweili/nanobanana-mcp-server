@@ -12,8 +12,9 @@
   ``UTC``); unset, the server machine's local time zone. Ledger rows store UTC.
 * **Rate limit**: at most ``NANOBANANA_RATE_LIMIT_PER_MINUTE`` generation calls
   (``generate_image``/``edit_image``) per caller in any 60 seconds, enforced by
-  ``GenerationRateLimit``, a FastMCP middleware built on FastMCP's own sliding
-  window limiter. It answers with the design 3.8 tool error ``rate_limited``.
+  ``GenerationRateLimit``, a FastMCP middleware keeping its own sliding window
+  per caller (a ``deque`` of call times on an injectable clock, in process
+  memory). It answers with the design 3.8 tool error ``rate_limited``.
 
 Defaults (design 12, question 5)::
 

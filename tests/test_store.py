@@ -389,13 +389,33 @@ def test_two_processes_expiring_rows_that_share_a_file(root: Path, clock: Clock)
             t.start()
         for t in threads:
             t.join()
-        assert sum(counts) >= 2  # each row removed once; a lost race counts it as gone
+        assert sum(counts) == 2  # each row counted once, by the purge that deleted it
         assert first.state.get_image(a.image_id) is None
         assert first.state.get_image(b.image_id) is None
         assert not f.exists()
     finally:
         first.close()
         second.close()
+
+
+def test_purge_counts_only_rows_it_deleted(
+    root: Path, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # R-T-P11-009-L2c P3-1: a row another process deleted between the listing and
+    # the delete is not counted (deterministic version of the race above).
+    s = ImageStore(root, retention_days=1, clock=clock)
+    try:
+        gone, kept = s.store_bytes(png()), s.store_bytes(png((8, 8)))
+        clock.now = T0 + timedelta(days=2)
+        listed = s.state.expired_images(clock.now)
+        assert {r.image_id for r in listed} == {gone.image_id, kept.image_id}
+        assert s.state.delete_image(gone.image_id)  # "another process" got there first
+        monkeypatch.setattr(s.state, "expired_images", lambda now: listed)
+        assert s.purge_expired() == 1
+        assert s.state.get_image(kept.image_id) is None
+        assert (root / gone.storage_key).is_file()  # its row was not ours to delete
+    finally:
+        s.close()
 
 
 def test_reads_hide_expired_rows_and_never_purge(root: Path, clock: Clock) -> None:

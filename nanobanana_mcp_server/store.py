@@ -878,13 +878,14 @@ class ImageStore:
         now = self.clock()
         removed = 0
         for rec in self.state.expired_images(now):
-            self._delete_record(rec)
-            removed += 1
+            if self._delete_record(rec):
+                removed += 1
         if removed:
             logger.info("Expired %d image(s)", removed)
         return removed
 
-    def _delete_record(self, rec: ImageRecord) -> None:
+    def _delete_record(self, rec: ImageRecord) -> bool:
+        """Delete ``rec``'s row and own file; False when the row was already gone."""
         # The row delete and the shared-file check run in one BEGIN IMMEDIATE
         # transaction (like ``_delete_handle``), so no other process can add or
         # drop a row pointing at the same file in between.
@@ -893,7 +894,7 @@ class ImageStore:
             try:
                 if not self.state.delete_image(rec.image_id):
                     self.state.rollback()
-                    return  # already gone (another process or a concurrent delete)
+                    return False  # already gone (another process or a concurrent delete)
                 # Another live row may share the file (never the case today, but cheap
                 # to guard); only then would deleting it break a valid handle.
                 if self.state.count_other_refs(rec.storage_key, rec.image_id) == 0:
@@ -905,6 +906,7 @@ class ImageStore:
                 raise
         if own_thumb_key(rec):
             self.blobs.delete_thumb(rec.thumb_key)
+        return True
 
     def check_consistency(self) -> dict[str, int]:
         """Drop rows whose file is gone; clean orphans inside ``.nanobanana/`` only.
