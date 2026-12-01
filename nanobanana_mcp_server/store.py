@@ -17,6 +17,12 @@ orphans inside ``.nanobanana/`` only. A file is removed only by walking from
 the root without following any symlink, and ``state.db`` never. Every storage
 key is root-relative: files outside the root (legacy 0.4.x files elsewhere,
 ``output_path`` copies) never get a row, so they are never read or deleted.
+
+``delete_images`` (the tool of the same name) deletes by handle or age only:
+rows of the caller's owner, files this service wrote (generated and edited
+images, managed copies of imported sources), through the same no-follow walk,
+never anything inside ``.nanobanana/`` other than the row's own thumbnail.
+0.4.x files given a handle by the migration keep their file (design 4.7).
 """
 
 from __future__ import annotations
@@ -346,6 +352,58 @@ class StateStore:
             ).fetchone()
         return row is not None
 
+    def page_images(
+        self,
+        owner: str,
+        now: datetime,
+        *,
+        kind: str | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int = 20,
+    ) -> list[ImageRecord]:
+        """Live rows of ``owner``, newest first (``created_at``, then ``image_id``).
+
+        ``after`` is the (created_at, image_id) of the last row of the previous page.
+        """
+        sql = "SELECT * FROM images WHERE owner = ? AND (expires_at IS NULL OR expires_at > ?)"
+        params: list[Any] = [owner, format_ts(now)]
+        if kind is not None:
+            sql += " AND kind = ?"
+            params.append(kind)
+        if after is not None:
+            sql += " AND (created_at < ? OR (created_at = ? AND image_id < ?))"
+            params.extend([after[0], after[0], after[1]])
+        sql += " ORDER BY created_at DESC, image_id DESC LIMIT ?"
+        params.append(limit)
+        with self._lock:
+            rows = self._conn.execute(sql, params).fetchall()
+        return [_row_to_record(r) for r in rows]
+
+    def usage(self, owner: str, now: datetime, *, kind: str | None = None) -> tuple[int, int]:
+        """(count, total size_bytes) of the live rows of ``owner``."""
+        sql = (
+            "SELECT COUNT(*), COALESCE(SUM(size_bytes), 0) FROM images "
+            "WHERE owner = ? AND (expires_at IS NULL OR expires_at > ?)"
+        )
+        params: list[Any] = [owner, format_ts(now)]
+        if kind is not None:
+            sql += " AND kind = ?"
+            params.append(kind)
+        with self._lock:
+            row = self._conn.execute(sql, params).fetchone()
+        return int(row[0]), int(row[1])
+
+    def images_created_before(self, owner: str, cutoff: str, now: datetime) -> list[ImageRecord]:
+        """Live rows of ``owner`` created strictly before ``cutoff``, newest first."""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT * FROM images WHERE owner = ? AND created_at < ? "
+                "AND (expires_at IS NULL OR expires_at > ?) "
+                "ORDER BY created_at DESC, image_id DESC",
+                (owner, cutoff, format_ts(now)),
+            ).fetchall()
+        return [_row_to_record(r) for r in rows]
+
     def thumb_keys(self) -> set[str]:
         with self._lock:
             rows = self._conn.execute(
@@ -521,8 +579,37 @@ class BlobStore:
         never deleted. Returns True only if a file was removed; refusals are
         logged, never raised.
         """
+        return self.remove(key) is not None
+
+    def delete_thumb(self, key: str | None) -> bool:
+        """Delete a thumbnail; only a file directly in ``.nanobanana/thumbs/`` qualifies."""
+        return self.remove_thumb(key) is not None
+
+    def remove(self, key: str | None, *, dry_run: bool = False) -> int | None:
+        """Like ``delete`` but returns the bytes freed (None if nothing was removed).
+
+        With ``dry_run`` nothing is unlinked: the same checks run and the size of
+        the file that would be removed is returned.
+        """
+        parts = self._plain_parts(key)
+        if parts is None or key is None:
+            return None
+        return self._unlink_nofollow(parts, key, unlink=not dry_run)
+
+    def remove_thumb(self, key: str | None, *, dry_run: bool = False) -> int | None:
+        """``remove`` for a thumbnail key (a file directly in ``.nanobanana/thumbs/``)."""
         if not key:
-            return False
+            return None
+        parts = PurePosixPath(key).parts
+        if len(parts) != 3 or parts[:2] != (STATE_DIRNAME, "thumbs"):
+            logger.warning("Not deleting %r: not a thumbnail key", key)
+            return None
+        return self.remove(key, dry_run=dry_run)
+
+    def _plain_parts(self, key: str | None) -> tuple[str, ...] | None:
+        """The parts of a deletable root-relative key, or None (logged) if it is refused."""
+        if not key:
+            return None
         parts = PurePosixPath(key).parts
         if (
             Path(key).is_absolute()
@@ -530,23 +617,13 @@ class BlobStore:
             or any(p in ("", ".", "..") or "/" in p or "\\" in p for p in parts)
         ):
             logger.info("Not deleting %r: not a plain root-relative key", key)
-            return False
+            return None
         if _is_state_db(parts):
             logger.warning("Not deleting %r: store database", key)
-            return False
-        return self._unlink_nofollow(parts, key)
+            return None
+        return parts
 
-    def delete_thumb(self, key: str | None) -> bool:
-        """Delete a thumbnail; only a file directly in ``.nanobanana/thumbs/`` qualifies."""
-        if not key:
-            return False
-        parts = PurePosixPath(key).parts
-        if len(parts) != 3 or parts[:2] != (STATE_DIRNAME, "thumbs"):
-            logger.warning("Not deleting %r: not a thumbnail key", key)
-            return False
-        return self.delete(key)
-
-    def _unlink_nofollow(self, parts: tuple[str, ...], key: str) -> bool:
+    def _unlink_nofollow(self, parts: tuple[str, ...], key: str, *, unlink: bool = True) -> int | None:
         dir_flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
         fds: list[int] = []
         try:
@@ -558,14 +635,15 @@ class BlobStore:
             st = os.stat(parts[-1], dir_fd=fd, follow_symlinks=False)
             if not stat.S_ISREG(st.st_mode):
                 logger.warning("Not deleting %r: not a regular file", key)
-                return False
-            os.unlink(parts[-1], dir_fd=fd)
-            return True
+                return None
+            if unlink:
+                os.unlink(parts[-1], dir_fd=fd)
+            return int(st.st_size)
         except FileNotFoundError:
-            return False
+            return None
         except OSError as e:  # ELOOP / ENOTDIR: a symlinked or non-directory component
             logger.warning("Not deleting %r: %s", key, e)
-            return False
+            return None
         finally:
             for opened in reversed(fds):
                 os.close(opened)
@@ -608,6 +686,30 @@ def _slug(text: str | None, limit: int = 40) -> str:
     words = re.findall(r"[a-z0-9]+", (text or "").lower())
     slug = "-".join(words)[:limit].strip("-")
     return slug or "image"
+
+
+# ``store_bytes`` names: ``YYYY-MM-DD/HHMMSS-<slug>-<last 6 of image_id><ext>``.
+_MANAGED_KEY_RE: Final = re.compile(
+    r"^\d{4}-\d{2}-\d{2}/\d{6}-[a-z0-9-]+-([0-9A-HJKMNP-TV-Z]{6})\.(?:png|jpg|webp|gif|bin)$"
+)
+
+
+def is_managed_copy(rec: ImageRecord) -> bool:
+    """True if ``rec``'s file is one ``store_bytes`` wrote for this very handle."""
+    m = _MANAGED_KEY_RE.fullmatch(rec.storage_key)
+    return m is not None and m.group(1) == rec.image_id[-6:]
+
+
+@dataclass
+class DeleteReport:
+    """Outcome of ``ImageStore.delete_images`` (the ``delete_images`` tool result)."""
+
+    dry_run: bool
+    deleted: list[str] = field(default_factory=list)
+    not_found: list[str] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)  # named, but newer than older_than_days
+    files_kept: list[str] = field(default_factory=list)  # handle removed, file left in place
+    freed_bytes: int = 0
 
 
 def make_thumbnail(data: bytes) -> bytes:
@@ -939,6 +1041,119 @@ class ImageStore:
             }
         )
         return obj
+
+    # list / delete (tools list_images, delete_images; design 3.6) ----------------
+
+    def list_page(
+        self,
+        *,
+        owner: str = LOCAL_OWNER,
+        kind: str | None = None,
+        after: tuple[str, str] | None = None,
+        limit: int = 20,
+    ) -> tuple[list[ImageRecord], bool]:
+        """One page of live records, newest first, and whether more follow."""
+        rows = self.state.page_images(owner, self.clock(), kind=kind, after=after,
+                                      limit=limit + 1)
+        return rows[:limit], len(rows) > limit
+
+    def usage(self, *, owner: str = LOCAL_OWNER, kind: str | None = None) -> tuple[int, int]:
+        """(image count, total bytes) of the live records of ``owner``."""
+        return self.state.usage(owner, self.clock(), kind=kind)
+
+    def owns_file(self, rec: ImageRecord) -> bool:
+        """Whether deleting ``rec`` may delete its file.
+
+        Generated and edited images were written by this service (in place in
+        the root, or as a managed copy when ``output_path`` was used); imported
+        sources are managed copies. A 0.4.x file the migration registered in
+        place (``imported``, not a managed name) stays: the migration promised
+        never to move or delete it (design 4.7), and it may be a file the user
+        once chose with ``output_path``.
+        """
+        return rec.kind in ("generated", "edited") or is_managed_copy(rec)
+
+    def delete_images(
+        self,
+        image_ids: Iterable[str] = (),
+        *,
+        older_than_days: int | None = None,
+        dry_run: bool = True,
+        owner: str = LOCAL_OWNER,
+    ) -> DeleteReport:
+        """Delete handles (and their own files) by ID, by age, or by both (intersection).
+
+        Only live rows of ``owner`` match; malformed, unknown, expired and other
+        owners' IDs are reported as ``not_found``. Files go through the same
+        no-follow walk as every other delete, and only when ``owns_file`` allows
+        it, the key is outside ``.nanobanana/`` and no other row shares it. The
+        thumbnail is removed only from ``.nanobanana/thumbs/``. ``dry_run``
+        reports the same result without changing anything.
+        """
+        ids = list(dict.fromkeys(image_ids))
+        if not ids and older_than_days is None:
+            raise ValueError("give image_ids, older_than_days, or both")
+        now = self.clock()
+        cutoff = (format_ts(now - timedelta(days=older_than_days))
+                  if older_than_days is not None else None)
+        report = DeleteReport(dry_run=dry_run)
+        targets: list[ImageRecord] = []
+        if ids:
+            for image_id in ids:
+                rec = self.get(image_id) if is_valid_image_id(image_id) else None
+                if rec is None or rec.owner != owner:
+                    report.not_found.append(image_id)
+                elif cutoff is not None and not rec.created_at < cutoff:
+                    report.skipped.append(image_id)
+                else:
+                    targets.append(rec)
+        elif cutoff is not None:
+            targets = self.state.images_created_before(owner, cutoff, now)
+        for rec in targets:
+            freed, kept = self._delete_handle(rec, dry_run=dry_run)
+            report.deleted.append(rec.image_id)
+            report.freed_bytes += freed
+            if kept:
+                report.files_kept.append(rec.image_id)
+        if report.deleted and not dry_run:
+            logger.info("Deleted %d image(s), freed %d bytes", len(report.deleted),
+                        report.freed_bytes)
+        return report
+
+    def _delete_handle(self, rec: ImageRecord, *, dry_run: bool) -> tuple[int, bool]:
+        """Remove one row and what it owns; (bytes freed, whether its file stays)."""
+        freed = 0
+        removed_original = False
+        with self.state.lock:
+            if not dry_run:
+                self.state.delete_image(rec.image_id)
+            parts = PurePosixPath(rec.storage_key).parts
+            in_state_dir = bool(parts) and parts[0].casefold() == STATE_DIRNAME.casefold()
+            shared = self.state.count_other_refs(rec.storage_key, rec.image_id) > 0
+            if self.owns_file(rec) and not in_state_dir and not shared and self._inside(rec):
+                size = self.blobs.remove(rec.storage_key, dry_run=dry_run)
+                if size is not None:
+                    freed += size
+                    removed_original = True
+        thumb = self.blobs.remove_thumb(rec.thumb_key, dry_run=dry_run) if rec.thumb_key else None
+        freed += thumb or 0
+        kept = not removed_original and self._present(rec.storage_key)
+        return freed, kept
+
+    def _inside(self, rec: ImageRecord) -> bool:
+        """The key's real path (symlinks followed) is inside the root."""
+        try:
+            self.blobs.resolve_inside(rec.storage_key)
+        except (PathEscapeError, OSError, RuntimeError):
+            logger.warning("Not deleting the file of %s: it leaves the storage root",
+                           rec.image_id)
+            return False
+        return True
+
+    def _present(self, key: str) -> bool:
+        """Something (file or link) is still at ``key`` under the root."""
+        # Lexically normalised, so "sub/../x" counts even when "sub" does not exist.
+        return os.path.lexists(os.path.normpath(os.path.join(self.root, key)))
 
     # 0.4.x migration (design 4.7) ------------------------------------------------
 

@@ -1,0 +1,287 @@
+{
+  "cacheScope": "public",
+  "resultType": "complete",
+  "tools": [
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Generate or edit images (0.4-compatible)"
+      },
+      "description": "0.4-compatible generate_image (NANOBANANA_COMPAT=0.4). Generates images, or edits one when mode='edit' (or, with mode='auto', when file_id or exactly one input image is given). Results carry image_id handles; file_id accepts one.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "enum": [
+                  "1:1",
+                  "2:3",
+                  "3:2",
+                  "3:4",
+                  "4:3",
+                  "4:5",
+                  "5:4",
+                  "9:16",
+                  "16:9",
+                  "21:9",
+                  "4:1",
+                  "1:4",
+                  "8:1",
+                  "1:8"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Output aspect ratio."
+          },
+          "enable_grounding": {
+            "default": true,
+            "description": "Accepted for compatibility; no effect, as in 0.5.",
+            "type": "boolean"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "image_id (img_…) of an earlier result or upload_file."
+          },
+          "input_image_path_1": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Path to an input image (png, jpg, jpeg, webp, or gif)."
+          },
+          "input_image_path_2": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Path to an input image (png, jpg, jpeg, webp, or gif)."
+          },
+          "input_image_path_3": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Path to an input image (png, jpg, jpeg, webp, or gif)."
+          },
+          "mode": {
+            "default": "auto",
+            "description": "'auto', 'generate' or 'edit'.",
+            "type": "string"
+          },
+          "model_tier": {
+            "anyOf": [
+              {
+                "enum": [
+                  "nb2",
+                  "pro",
+                  "flash",
+                  "auto"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "auto",
+            "description": "Model tier; 'auto' is the configured default tier."
+          },
+          "n": {
+            "default": 1,
+            "description": "Requested image count.",
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "negative_prompt": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Things to avoid."
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Also save a copy at this file (.png/.jpg/.jpeg/.webp/.gif) or directory (ending with '/')."
+          },
+          "prompt": {
+            "description": "Image prompt (the instruction when editing).",
+            "maxLength": 8192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "high",
+            "description": "'high' (= 1k), '1k', '2k' or '4k'."
+          },
+          "return_full_image": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Inline the full image instead of a thumbnail."
+          },
+          "system_instruction": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Style guidance; appended to the prompt."
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "'low' or 'high' (tiers with thinking control)."
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "name": "generate_image",
+      "title": "Generate or edit images (0.4-compatible)"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "Show output directory stats (0.4-compatible)"
+      },
+      "description": "0.4-compatible show_output_stats (NANOBANANA_COMPAT=0.4): image count, size and the five newest images. Use list_images on the 0.6 surface.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "show_output_stats",
+      "title": "Show output directory stats (0.4-compatible)"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Import a local image (0.4-compatible)"
+      },
+      "description": "0.4-compatible upload_file (NANOBANANA_COMPAT=0.4): imports a local image and returns its image_id (file.name). Nothing is sent to Google.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional display name."
+          },
+          "path": {
+            "description": "Local image file to import.",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "upload_file",
+      "title": "Import a local image (0.4-compatible)"
+    }
+  ],
+  "ttlMs": 300000
+}

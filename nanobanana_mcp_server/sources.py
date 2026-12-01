@@ -348,14 +348,19 @@ class HttpsFetcher:
     clock: Callable[[], float] = time.monotonic
 
     def fetch(self, url: str, policy: SourcePolicy) -> bytes:
-        parts = urlsplit(url.strip())
-        if (parts.scheme.lower() != "https" or not parts.hostname
+        try:
+            parts = urlsplit(url.strip())
+            hostname = parts.hostname
+        except ValueError:
+            # e.g. an unclosed IPv6 bracket ("https://[bad/a.png"); never echo the address.
+            raise _fail("invalid_argument", "The https:// address is malformed.") from None
+        if (parts.scheme.lower() != "https" or not hostname
                 or parts.username is not None or parts.password is not None
                 or "@" in parts.netloc):
             # Never echo the address: it may carry a secret.
             raise _fail("source_not_allowed", "Only plain https:// addresses (no user name "
                         "or password) are accepted.")
-        host = parts.hostname
+        host: str = hostname
         try:
             explicit_port = parts.port
         except ValueError:

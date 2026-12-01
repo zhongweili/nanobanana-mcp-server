@@ -85,3 +85,68 @@ async def test_remote_results_carry_no_server_path(
             assert "path" not in result.structured_content["images"][0]
     finally:
         store.close()
+
+
+# --- 0.6 T7: list_images and delete_images (design 3.6, 6.6) -----------------------------------
+
+LIBRARY_TOOLS = ("delete_images", "list_images")
+
+
+async def _tools(server: Any, names: tuple[str, ...], mode: str = MODERN) -> list[dict[str, Any]]:
+    async with Client(server, mode=mode) as client:
+        raw = await client.list_tools_mcp()
+    tools = raw.model_dump(mode="json", by_alias=True, exclude_none=True)["tools"]
+    return [t for t in tools if t["name"] in names]
+
+
+@pytest.mark.parametrize("mode", ["legacy", MODERN])
+async def test_remote_library_tools_never_mention_path(
+    remote_config: ServerConfig, mode: str
+) -> None:
+    tools = await _tools(NanoBananaMCP(remote_config).server, LIBRARY_TOOLS, mode)
+    assert [t["name"] for t in tools] == list(LIBRARY_TOOLS)
+    for tool in tools:
+        text = json.dumps(tool).lower()
+        assert "path" not in text, tool["name"]
+    listed = next(t for t in tools if t["name"] == "list_images")
+    assert "path" not in listed["outputSchema"]["properties"]["images"]["items"]["properties"]
+
+
+async def test_local_list_images_keeps_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("NANOBANANA_PROFILE", "local")
+    (listed,) = await _tools(NanoBananaMCP(ServerConfig(profile="local")).server,
+                             ("list_images",))
+    assert "path" in listed["outputSchema"]["properties"]["images"]["items"]["properties"]
+
+
+async def test_remote_list_and_delete_results_carry_no_server_path(
+    tmp_path: Path, remote_config: ServerConfig
+) -> None:
+    store = ImageStore(tmp_path / "store")
+    try:
+        server, _ = tool_app(tmp_path, store=store, profile=remote_config.profile)
+        async with Client(server, mode=MODERN) as client:
+            gen = await client.call_tool("generate_image", {"prompt": "a red cube"})
+            image_id = gen.structured_content["images"][0]["image_id"]
+            calls = [
+                ("list_images", {}),
+                ("list_images", {"cursor": "not-a-cursor"}),
+                ("delete_images", {"image_ids": [image_id]}),
+                ("delete_images", {}),
+                ("delete_images", {"image_ids": [image_id], "dry_run": False}),
+                ("delete_images", {"image_ids": [image_id], "dry_run": False}),
+            ]
+            results = [await client.call_tool(name, args, raise_on_error=False)
+                       for name, args in calls]
+    finally:
+        store.close()
+    assert [r.is_error for r in results] == [False, True, False, True, False, False]
+    assert results[0].structured_content["images"][0]["image_id"] == image_id
+    assert "path" not in results[0].structured_content["images"][0]
+    assert results[4].structured_content["deleted"] == [image_id]
+    assert results[5].structured_content["not_found"] == [image_id]
+    for result in results:
+        dumped = json.dumps(result.structured_content) + "".join(
+            getattr(b, "text", "") for b in result.content)
+        assert str(tmp_path) not in dumped
+        assert "/store" not in dumped

@@ -2,15 +2,18 @@
 
 Each test starts the real server as a subprocess (``python -m nanobanana_mcp_server.server``)
 with a fake API key, talks raw JSON-RPC on stdin, and checks every stdout line.
-Only offline tools are called (``show_output_stats``, ``upload_file`` on a rejected path),
-so nothing reaches Gemini.
+Only offline tools are called (``list_images``, ``delete_images`` as a dry run on an
+image the 0.4.x migration imported), so nothing reaches Gemini.
 """
 
 from __future__ import annotations
 
+import io
+import json
 import sys
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
+from PIL import Image as PILImage
 import pytest
 
 from nanobanana_mcp_server import __version__
@@ -50,23 +53,40 @@ def _assert_pure(transcript: Transcript) -> None:
     )
 
 
+def seed_legacy_image(tmp: Path) -> None:
+    """A 0.4.x NB2/Pro registry entry in IMAGE_OUTPUT_DIR; the store imports it at startup."""
+    legacy = tmp / "images" / "temp_images"
+    legacy.mkdir(parents=True)
+    buf = io.BytesIO()
+    PILImage.new("RGB", (8, 8), (9, 9, 9)).save(buf, format="PNG")
+    (legacy / "old.png").write_bytes(buf.getvalue())
+    entry = {"full_path": str(legacy / "old.png"), "created_at": 1750000000.0,
+             "metadata": {"prompt": "old"}}
+    (legacy / "image_registry.json").write_text(json.dumps({"old": entry}))
+
+
+def listed_id(reply: dict[str, Any]) -> str:
+    return str(reply["result"]["structuredContent"]["images"][0]["image_id"])
+
+
 @pytest.fixture(scope="module")
 def modern_transcript(tmp_path_factory: pytest.TempPathFactory) -> Transcript:
     """One stateless-era session covering the happy path and the negotiation edges."""
     tmp = tmp_path_factory.mktemp("stdio-modern")
+    seed_legacy_image(tmp)
     session = StdioSession(server_env(tmp), cwd=tmp)
     try:
         session.request(1, "server/discover", {"_meta": modern_meta()})
         session.request(2, "tools/list", {"_meta": modern_meta()})
-        session.request(
-            3, "tools/call", {"name": "show_output_stats", "arguments": {}, "_meta": modern_meta()}
-        )
+        image_id = listed_id(session.request(
+            3, "tools/call", {"name": "list_images", "arguments": {}, "_meta": modern_meta()}
+        ))
         session.request(
             4,
             "tools/call",
             {
-                "name": "upload_file",
-                "arguments": {"path": "../not-allowed.png"},
+                "name": "delete_images",
+                "arguments": {"image_ids": [image_id]},  # dry run by default
                 "_meta": modern_meta(),
             },
         )
@@ -79,7 +99,9 @@ def modern_transcript(tmp_path_factory: pytest.TempPathFactory) -> Transcript:
         session.send_raw(b"{this is not json")
         session.request(7, "tools/list", {"_meta": modern_meta()})
         session.request(
-            8, "resources/read", {"uri": "progress://operations/list", "_meta": modern_meta()}
+            8,
+            "resources/read",
+            {"uri": f"nanobanana://images/{image_id}/meta", "_meta": modern_meta()},
         )
     finally:
         transcript = session.close()
@@ -90,6 +112,7 @@ def modern_transcript(tmp_path_factory: pytest.TempPathFactory) -> Transcript:
 def legacy_transcript(tmp_path_factory: pytest.TempPathFactory) -> Transcript:
     """One handshake-era session: initialize, then the same calls."""
     tmp = tmp_path_factory.mktemp("stdio-legacy")
+    seed_legacy_image(tmp)
     session = StdioSession(server_env(tmp), cwd=tmp)
     try:
         session.request(
@@ -103,8 +126,10 @@ def legacy_transcript(tmp_path_factory: pytest.TempPathFactory) -> Transcript:
         )
         session.notify("notifications/initialized")
         session.request(2, "tools/list", {})
-        session.request(3, "tools/call", {"name": "show_output_stats", "arguments": {}})
-        session.request(4, "resources/read", {"uri": "progress://operations/list"})
+        image_id = listed_id(
+            session.request(3, "tools/call", {"name": "list_images", "arguments": {}})
+        )
+        session.request(4, "resources/read", {"uri": f"nanobanana://images/{image_id}/meta"})
     finally:
         transcript = session.close()
     return transcript
@@ -126,15 +151,22 @@ def test_legacy_session_stdout_is_only_jsonrpc(legacy_transcript: Transcript) ->
     assert len(legacy_transcript.stdout_lines) == 4  # the notification gets no reply
 
 
-def test_logs_and_deprecation_warnings_go_to_stderr(modern_transcript: Transcript) -> None:
+def test_logs_go_to_stderr_and_results_to_stdout(modern_transcript: Transcript) -> None:
+    # The deprecation-warning half of this test moved to tests/compat/ with the
+    # 0.4 tools that emit it (0.6 T7); the 0.6 surface reports no deprecations.
     stderr = modern_transcript.stderr
     assert "Starting Nano Banana MCP Server" in stderr
-    assert "Deprecated feature used: 'upload_file'" in stderr
+    assert "Imported 1 image(s) from 0.4.x storage" in stderr
+    assert "Deprecated feature used" not in stderr
     stdout = b"".join(modern_transcript.stdout_lines).decode()
     assert "Starting Nano Banana MCP Server" not in stdout
-    # The notice reaches stdout only inside the JSON-RPC result, never as a log line.
-    deprecations = modern_transcript.responses[4]["result"]["structuredContent"]["deprecations"]
-    assert [d["feature"] for d in deprecations] == ["upload_file"]
+    assert "Imported 1 image(s)" not in stdout
+    # The dry run reaches stdout only inside the JSON-RPC result, and deletes nothing.
+    image_id = modern_transcript.responses[3]["result"]["structuredContent"]["images"][0][
+        "image_id"]
+    dry = modern_transcript.responses[4]["result"]["structuredContent"]
+    assert (dry["dry_run"], dry["deleted"]) == (True, [image_id])
+    assert "deprecations" not in dry
 
 
 def test_debug_logging_still_keeps_stdout_pure(tmp_path: Path) -> None:
@@ -142,7 +174,7 @@ def test_debug_logging_still_keeps_stdout_pure(tmp_path: Path) -> None:
     try:
         session.request(1, "server/discover", {"_meta": modern_meta()})
         session.request(
-            2, "tools/call", {"name": "show_output_stats", "arguments": {}, "_meta": modern_meta()}
+            2, "tools/call", {"name": "list_images", "arguments": {}, "_meta": modern_meta()}
         )
     finally:
         transcript = session.close()
@@ -180,8 +212,7 @@ def test_discover_reports_modern_version_and_package_version(
 def test_modern_call_without_handshake_succeeds(modern_transcript: Transcript) -> None:
     tools = [t["name"] for t in modern_transcript.responses[2]["result"]["tools"]]
     assert tools == [
-        "edit_image", "generate_image", "list_models", "maintenance", "show_output_stats",
-        "upload_file",
+        "delete_images", "edit_image", "generate_image", "list_images", "list_models",
     ]
     call = modern_transcript.responses[3]["result"]
     assert call["isError"] is False
@@ -208,9 +239,10 @@ def test_modern_list_results_are_public_but_reads_are_not(modern_transcript: Tra
     listed = modern_transcript.responses[7]["result"]
     assert (listed["ttlMs"], listed["cacheScope"]) == (300_000, "public")
     read = modern_transcript.responses[8]["result"]
-    assert read["contents"]  # the live progress list was actually served
+    assert read["contents"]  # the imported image's metadata was actually served
     assert read.get("cacheScope") != "public"
-    assert read.get("ttlMs", 0) == 0
+    assert read.get("cacheScope") == "private"  # its own hint (design 3.9), never the list one
+    assert read.get("ttlMs") != 300_000
 
 
 def test_legacy_resource_read_has_no_cache_fields(legacy_transcript: Transcript) -> None:

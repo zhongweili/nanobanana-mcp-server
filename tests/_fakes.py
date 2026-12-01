@@ -128,7 +128,6 @@ def fake_services(
     store: ImageStore | None = None,
     models: FakeModels | dict[ModelTier, FakeModels] | None = None,
     return_full_image: bool = False,
-    files_api: Any = None,
 ) -> AppServices:
     """Real AppServices on fake Gemini models; output goes to ``tmp_path/out``."""
     configs = {tier: make() for tier, make in MODEL_CONFIGS.items()}
@@ -149,7 +148,6 @@ def fake_services(
         engine=engine,
         selector=ModelSelector(ModelSelectionConfig(), configs),
         store=store,
-        files_api=files_api,
     )
 
 

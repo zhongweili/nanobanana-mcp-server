@@ -8,6 +8,7 @@ from typing import Any
 
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
+from mcp.shared.exceptions import MCPError
 from mcp.types import ImageContent, ResourceLink, TextContent
 from PIL import Image as PILImage
 import pytest
@@ -140,22 +141,37 @@ async def test_list_cache_hints_follow_era(
     assert (raw["ttlMs"], raw["cacheScope"]) == (ttl_ms, scope)
 
 
-@pytest.mark.parametrize(
-    "uri",
-    [
-        pytest.param("progress://operations/list", id="progress-list"),
-        pytest.param("progress://operations/op-missing", id="progress-one"),
-        pytest.param("nano-banana://prompt-templates", id="static-catalog"),
-    ],
-)
-async def test_resource_reads_carry_no_shared_cache_hint(app_server: FastMCP, uri: str) -> None:
-    # Reads are live (progress) or per-caller; a server-wide public hint would let
-    # clients share and reuse them for five minutes.
+@pytest.mark.parametrize("mode", ERAS)
+async def test_removed_resources_and_prompts_are_gone_in_each_era(
+    app_server: FastMCP, mode: str
+) -> None:
+    # Design 3.9/3.10 (0.6 T7): the 0.4 resources and all six prompts are removed.
+    async with Client(app_server, mode=mode) as client:
+        prompts = await client.list_prompts()
+        resources = [str(r.uri) for r in await client.list_resources()]
+        templates = [t.uriTemplate for t in await client.list_resource_templates()]
+        for uri in ("progress://operations/list", "nano-banana://prompt-templates",
+                    "gemini://files/abc", "file://images"):
+            with pytest.raises(MCPError):
+                await client.read_resource(uri)
+    assert prompts == []
+    assert resources == ["nanobanana://models"]
+    assert sorted(templates) == [
+        "nanobanana://images/{image_id}",
+        "nanobanana://images/{image_id}/meta",
+        "nanobanana://images/{image_id}/thumbnail",
+    ]
+
+
+async def test_model_list_read_carries_only_its_own_hint(
+    app_server: FastMCP, fake_backend: FakeImageService
+) -> None:
+    # The server-wide list hint (5 min, public) never applies to reads; the model
+    # list is the one read that sets a hint itself (design 3.9: public, 1 hour).
     async with Client(app_server, mode=MODERN) as client:
-        result = await client.read_resource_mcp(uri)
+        result = await client.read_resource_mcp("nanobanana://models")
     raw = result.model_dump(by_alias=True, exclude_none=True)
-    assert raw.get("cacheScope") != "public"
-    assert raw.get("ttlMs", 0) == 0
+    assert (raw["ttlMs"], raw["cacheScope"]) == (3_600_000, "public")
 
 
 @pytest.mark.parametrize("suffix", ["", "/thumbnail", "/meta"])
@@ -195,7 +211,7 @@ async def test_invalid_argument_is_rejected_in_each_era(
 async def test_unknown_tool_is_an_error_in_each_era(app_server: FastMCP, mode: str) -> None:
     async with Client(app_server, mode=mode) as client:
         with pytest.raises(ToolError):
-            await client.call_tool("delete_images", {"image_ids": []})  # arrives in T7
+            await client.call_tool("maintenance", {"operation": "full_cleanup"})  # gone in T7
 
 
 @pytest.mark.parametrize("mode", ERAS)
@@ -208,3 +224,30 @@ async def test_unknown_argument_is_rejected_in_each_era(
         with pytest.raises(ToolError, match="Unexpected keyword argument"):
             await client.call_tool("generate_image", {"prompt": "x", "image_id": "img_1"})
     assert fake_backend.calls == []
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_list_then_delete_images_in_each_era(
+    app_server: FastMCP, fake_backend: FakeImageService, mode: str
+) -> None:
+    # Design T7: both new tools work for both protocol generations.
+    async with Client(app_server, mode=mode) as client:
+        generated = await client.call_tool("generate_image", {"prompt": "a red cube",
+                                                              "preview": "none"})
+        image_id = generated.structured_content["images"][0]["image_id"]
+        listed = await client.call_tool("list_images", {})
+        dry = await client.call_tool("delete_images", {"image_ids": [image_id]})
+        still = await client.call_tool("list_images", {})
+        done = await client.call_tool("delete_images", {"image_ids": [image_id],
+                                                        "dry_run": False})
+        after = await client.call_tool("list_images", {})
+        with pytest.raises(MCPError):
+            await client.read_resource_mcp(f"nanobanana://images/{image_id}")
+    assert [i["image_id"] for i in listed.structured_content["images"]] == [image_id]
+    assert dry.structured_content["dry_run"] is True
+    assert dry.structured_content["deleted"] == [image_id]
+    assert still.structured_content["total_count"] == 1
+    assert done.structured_content["deleted"] == [image_id]
+    assert done.structured_content["freed_bytes"] > 0
+    assert after.structured_content["total_count"] == 0
+    assert after.structured_content["images"] == []

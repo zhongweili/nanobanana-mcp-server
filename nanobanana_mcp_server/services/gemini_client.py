@@ -435,21 +435,3 @@ class GeminiClient:
         except genai_errors.APIError as e:
             raise map_api_error(e) from e
         return [name.rsplit("/", 1)[-1] for name in names if name]
-
-    # --- Files API (legacy upload_file tool and file_id edits; removed in T7) -----
-
-    def upload_file(self, file_path: str, _display_name: str | None = None) -> Any:
-        """Upload file to Gemini Files API (``display_name`` is not supported by the API)."""
-        try:
-            return self.client.files.upload(file=file_path)
-        except Exception as e:
-            self.logger.error(f"File upload error: {e}")
-            raise
-
-    def get_file_metadata(self, file_name: str) -> Any:
-        """Get file metadata from Gemini Files API."""
-        try:
-            return self.client.files.get(name=file_name)
-        except Exception as e:
-            self.logger.error(f"File metadata error: {e}")
-            raise

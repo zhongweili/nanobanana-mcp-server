@@ -9,6 +9,108 @@
         }
       },
       "annotations": {
+        "destructiveHint": true,
+        "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": false,
+        "title": "Delete stored images"
+      },
+      "description": "Delete image_id handles and the images this server stored for them: the IDs in image_ids, the images older than older_than_days, or, with both, the listed IDs that are that old. dry_run is true by default and only reports what would be deleted; call again with dry_run=false to delete. Copies saved with output_path and 0.4.x files are never deleted; only their handles are removed. Unknown IDs are reported in not_found.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "default": true,
+            "description": "Only report what would be deleted (default true).",
+            "type": "boolean"
+          },
+          "image_ids": {
+            "default": [],
+            "description": "image_id handles (img_…) to delete, 0-100.",
+            "items": {
+              "pattern": "^img_[0-9A-HJKMNP-TV-Z]{26}$",
+              "type": "string"
+            },
+            "maxItems": 100,
+            "type": "array"
+          },
+          "older_than_days": {
+            "anyOf": [
+              {
+                "maximum": 36500,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Delete images created more than this many days ago."
+          }
+        },
+        "type": "object"
+      },
+      "name": "delete_images",
+      "outputSchema": {
+        "properties": {
+          "deleted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "files_kept": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "freed_bytes": {
+            "type": "integer"
+          },
+          "not_found": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "deleted",
+          "freed_bytes",
+          "dry_run",
+          "not_found",
+          "skipped",
+          "files_kept",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "title": "Delete stored images"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
         "destructiveHint": false,
         "idempotentHint": false,
         "openWorldHint": true,
@@ -773,6 +875,173 @@
       },
       "annotations": {
         "idempotentHint": true,
+        "openWorldHint": false,
+        "readOnlyHint": true,
+        "title": "List stored images"
+      },
+      "description": "List the image_id handles this server keeps, newest first, with the total count and bytes stored. Each entry has its kind (generated, edited, imported) and its local file; pass a handle to edit_image or reference_images, or to delete_images. Use next_cursor to page.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "next_cursor from the previous page; omit for the newest."
+          },
+          "kind": {
+            "default": "all",
+            "description": "Only images of this kind.",
+            "enum": [
+              "all",
+              "generated",
+              "edited",
+              "imported"
+            ],
+            "type": "string"
+          },
+          "limit": {
+            "default": 20,
+            "description": "Images per page.",
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "type": "object"
+      },
+      "name": "list_images",
+      "outputSchema": {
+        "properties": {
+          "images": {
+            "items": {
+              "properties": {
+                "created_at": {
+                  "type": "string"
+                },
+                "download_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expires_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "height": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "image_id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "generated",
+                    "edited",
+                    "imported"
+                  ],
+                  "type": "string"
+                },
+                "mime_type": {
+                  "type": "string"
+                },
+                "parent_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "size_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "uri": {
+                  "type": "string"
+                },
+                "width": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "created_at",
+                "download_url",
+                "expires_at",
+                "height",
+                "image_id",
+                "kind",
+                "mime_type",
+                "parent_ids",
+                "path",
+                "size_bytes",
+                "uri",
+                "width"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "total_bytes": {
+            "type": "integer"
+          },
+          "total_count": {
+            "type": "integer"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "images",
+          "next_cursor",
+          "total_count",
+          "total_bytes",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "title": "List stored images"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "idempotentHint": true,
         "openWorldHint": true,
         "readOnlyHint": true,
         "title": "List model tiers and their status"
@@ -791,131 +1060,6 @@
       },
       "name": "list_models",
       "title": "List model tiers and their status"
-    },
-    {
-      "_meta": {
-        "fastmcp": {
-          "tags": []
-        }
-      },
-      "annotations": {
-        "destructiveHint": true,
-        "openWorldHint": true,
-        "readOnlyHint": false,
-        "title": "Maintenance and cleanup operations"
-      },
-      "description": "Perform maintenance operations following workflows.md patterns.\n\nAvailable operations:\n- cleanup_expired: Remove expired Files API entries from database\n- cleanup_local: Clean old local files based on age/LRU\n- check_quota: Check Files API storage usage vs. ~20GB budget\n- database_hygiene: Clean up database inconsistencies\n- full_cleanup: Run all cleanup operations in sequence",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "dry_run": {
-            "default": true,
-            "description": "If true, only report what would be done without making changes",
-            "type": "boolean"
-          },
-          "keep_count": {
-            "anyOf": [
-              {
-                "maximum": 1000,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "For local cleanup: minimum number of recent files to keep"
-          },
-          "max_age_hours": {
-            "anyOf": [
-              {
-                "maximum": 8760,
-                "minimum": 1,
-                "type": "integer"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "For local cleanup: maximum age in hours (default: 168 = 1 week)"
-          },
-          "operation": {
-            "description": "Maintenance operation to perform: 'cleanup_expired', 'cleanup_local', 'check_quota', 'database_hygiene', 'full_cleanup'",
-            "type": "string"
-          }
-        },
-        "required": [
-          "operation"
-        ],
-        "type": "object"
-      },
-      "name": "maintenance",
-      "title": "Maintenance and cleanup operations"
-    },
-    {
-      "_meta": {
-        "fastmcp": {
-          "tags": []
-        }
-      },
-      "annotations": {
-        "readOnlyHint": true,
-        "title": "Show output directory stats"
-      },
-      "description": "Show statistics about the output directory and recently generated images.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {},
-        "type": "object"
-      },
-      "name": "show_output_stats",
-      "title": "Show output directory stats"
-    },
-    {
-      "_meta": {
-        "fastmcp": {
-          "tags": []
-        }
-      },
-      "annotations": {
-        "destructiveHint": false,
-        "openWorldHint": true,
-        "readOnlyHint": false,
-        "title": "Upload file to Gemini Files API"
-      },
-      "description": "Upload a local file through the Gemini Files API and return its URI & metadata.\nUseful when the image is larger than 20MB or reused across prompts.",
-      "inputSchema": {
-        "additionalProperties": false,
-        "properties": {
-          "display_name": {
-            "anyOf": [
-              {
-                "maxLength": 256,
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "default": null,
-            "description": "Optional display name for the uploaded file."
-          },
-          "path": {
-            "description": "Server-accessible file path to upload to Gemini Files API.",
-            "maxLength": 512,
-            "minLength": 1,
-            "type": "string"
-          }
-        },
-        "required": [
-          "path"
-        ],
-        "type": "object"
-      },
-      "name": "upload_file",
-      "title": "Upload file to Gemini Files API"
     }
   ],
   "ttlMs": 300000

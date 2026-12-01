@@ -1,8 +1,9 @@
-"""Deprecation notices for tool features that 0.6.0 removes.
+"""Deprecation notices for the 0.4 tool features that 0.6.0 removed.
 
-0.5.x behaves exactly as 0.4.x. When a call uses something that 0.6.0 drops,
-the tool result carries a note in ``structured_content["deprecations"]`` and
-a warning is logged to stderr (never stdout: STDIO reserves it for JSON-RPC).
+0.6.0 serves them only with ``NANOBANANA_COMPAT=0.4`` (``tools/compat.py``), until
+1.0.0. When a compat call uses one, the tool result carries a note in
+``structured_content["deprecations"]`` and a warning is logged to stderr (never
+stdout: STDIO reserves it for JSON-RPC).
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Any, Final
 logger = logging.getLogger(__name__)
 
 REMOVED_IN: Final = "0.6.0"
+COMPAT_REMOVED_IN: Final = "1.0.0"
 
 # feature -> what to use instead in 0.6.0
 _REPLACEMENTS: Final[dict[str, str]] = {
@@ -23,7 +25,7 @@ _REPLACEMENTS: Final[dict[str, str]] = {
         "Pass the local path directly to edit_image's image or generate_image's "
         "reference_images; no upload step is needed."
     ),
-    "maintenance": "Use delete_images to remove images; the other operations run automatically.",
+    "show_output_stats": "Use list_images: it lists image_id handles and the bytes stored.",
 }
 
 DEPRECATED_FEATURES: Final = tuple(sorted(_REPLACEMENTS))
@@ -32,7 +34,10 @@ DEPRECATED_FEATURES: Final = tuple(sorted(_REPLACEMENTS))
 def deprecation_notice(feature: str) -> dict[str, str]:
     """Build the notice for one deprecated feature and log it to stderr."""
     replacement = _REPLACEMENTS[feature]
-    message = f"'{feature}' is deprecated and will be removed in {REMOVED_IN}. {replacement}"
+    message = (
+        f"'{feature}' is deprecated: removed from the default tool surface in {REMOVED_IN} "
+        f"and served only with NANOBANANA_COMPAT=0.4 until {COMPAT_REMOVED_IN}. {replacement}"
+    )
     logger.warning("Deprecated feature used: %s", message)
     return {
         "feature": feature,

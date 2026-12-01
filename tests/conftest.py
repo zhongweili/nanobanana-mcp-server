@@ -19,6 +19,9 @@ _MODEL_REGISTRY_ENV = (
     "NANOBANANA_PREVIEW",
     "NANOBANANA_ALLOWED_DIRS",
     "NANOBANANA_ALLOW_HTTPS_SOURCES",
+    # 0.6 T7: the 0.4 tool surface switch (design 10.5); compat tests set it themselves.
+    "NANOBANANA_COMPAT",
+    "NANOBANANA_RETENTION_DAYS",
 )
 
 

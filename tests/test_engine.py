@@ -583,19 +583,20 @@ async def test_generate_image_tool_sends_google_search_only_when_asked(
     assert result.structured_content["request"]["grounding"] is bool(searches)
 
 
-# --- R2: legacy file://images listing (L1c P2-1) ---------------------------------------------
+# --- R2: legacy NB2/Pro records (L1c P2-1); 0.6 T7 removed file://images -------------------
 
 
 @pytest.mark.asyncio
-async def test_legacy_file_images_listing_reads_without_error(tmp_path: Path) -> None:
+async def test_legacy_registry_images_are_listed_by_list_images(tmp_path: Path) -> None:
+    # The 0.4.x temp_images registry used to be served by file://images. 0.6 T7 drops
+    # that resource; the store migration imports the same records (design 4.7) and
+    # list_images is where they show up, as kind=imported, without an error.
     import json
 
-    from nanobanana_mcp_server.config.settings import GeminiConfig
-    from nanobanana_mcp_server.resources.stored_images import register_stored_image_resources
-    from nanobanana_mcp_server.services.image_storage_service import ImageStorageService
-
-    legacy_dir = tmp_path / "temp_images"
-    legacy_dir.mkdir()
+    root = tmp_path / "out"
+    legacy_dir = root / "temp_images"
+    legacy_dir.mkdir(parents=True)
+    (legacy_dir / "abc.png").write_bytes(png_bytes())
     entry = {
         "id": "abc", "filename": "abc.png", "full_path": str(legacy_dir / "abc.png"),
         "thumbnail_path": str(legacy_dir / "abc_thumb.jpeg"), "size_bytes": 10,
@@ -605,15 +606,21 @@ async def test_legacy_file_images_listing_reads_without_error(tmp_path: Path) ->
     }
     (legacy_dir / "image_registry.json").write_text(json.dumps({"abc": entry}))
 
-    app = NanoBananaMCP(ServerConfig())
-    app.services = fake_services(tmp_path)
-    app.services.legacy_storage = ImageStorageService(GeminiConfig(), str(legacy_dir))
-    register_stored_image_resources(app.server)
-    async with Client(app.server) as client:
-        contents = await client.read_resource("file://images")
-    body = json.loads(contents[0].text)
-    assert "error" not in body
-    assert body["count"] == 1 and body["images"][0]["id"] == "abc"
+    store = ImageStore.open(root)
+    try:
+        app = NanoBananaMCP(ServerConfig())
+        app.services = fake_services(tmp_path, store=store)
+        async with Client(app.server) as client:
+            templates = [t.uriTemplate for t in await client.list_resource_templates()]
+            listed = await client.call_tool("list_images", {})
+    finally:
+        store.close()
+    assert not any(t.startswith("file://") for t in templates)
+    body = listed.structured_content
+    assert listed.is_error is False
+    assert body["total_count"] == 1
+    image = body["images"][0]
+    assert image["kind"] == "imported" and image["path"] == str(legacy_dir / "abc.png")
 
 
 # --- R2: one concurrency limit across calls (L1c P2-2) -----------------------------------------

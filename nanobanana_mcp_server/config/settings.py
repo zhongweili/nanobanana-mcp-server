@@ -64,6 +64,7 @@ class ServerConfig:
     allowed_dirs: tuple[str, ...] = ()  # NANOBANANA_ALLOWED_DIRS; empty -> defaults
     allow_https_sources: bool = False  # NANOBANANA_ALLOW_HTTPS_SOURCES
     full_preview_max_bytes: int | None = None  # None -> 8 MB local, 2 MB remote
+    compat: str | None = None  # NANOBANANA_COMPAT=0.4: the 0.4 tool surface (design 10.5)
 
     @classmethod
     def from_env(cls) -> "ServerConfig":
@@ -137,6 +138,7 @@ class ServerConfig:
             ),
             allowed_dirs=tuple(parse_allowed_dirs(os.getenv("NANOBANANA_ALLOWED_DIRS"))),
             allow_https_sources=_env_flag("NANOBANANA_ALLOW_HTTPS_SOURCES"),
+            compat=resolve_compat(os.getenv("NANOBANANA_COMPAT")),
         )
 
 
@@ -155,6 +157,21 @@ def resolve_profile(value: str | None, transport: str) -> str:
         return "remote" if transport.strip().lower() == "http" else "local"
     if name not in PROFILES:
         raise ConfigurationError(f"NANOBANANA_PROFILE must be one of {PROFILES}, got {value!r}")
+    return name
+
+
+COMPAT_SURFACES = ("0.4",)
+
+
+def resolve_compat(value: str | None) -> str | None:
+    """``NANOBANANA_COMPAT``: ``0.4`` serves the 0.4 tool surface; unset or empty, the 0.6 one."""
+    name = (value or "").strip().lower()
+    if not name:
+        return None
+    if name not in COMPAT_SURFACES:
+        raise ConfigurationError(
+            f"NANOBANANA_COMPAT must be one of {COMPAT_SURFACES} or empty, got {value!r}"
+        )
     return name
 
 

@@ -32,12 +32,7 @@ from ..engine import ImageEngine
 from ..models import ModelRegistry, TierSpec, load_registry
 from ..sources import SourcePolicy
 from ..store import PURGE_INTERVAL_SECONDS, ImageStore, retention_days_from_env
-from .file_service import FileService
-from .files_api_service import FilesAPIService
 from .gemini_client import GeminiClient
-from .image_database_service import ImageDatabaseService
-from .image_storage_service import ImageStorageService
-from .maintenance_service import MaintenanceService
 from .model_selector import ModelSelector
 
 if TYPE_CHECKING:
@@ -62,11 +57,6 @@ class AppServices:
     engine: ImageEngine
     selector: ModelSelector
     progress: ProgressTracker = field(default_factory=ProgressTracker)
-    # Legacy surfaces kept until T7 (upload_file, maintenance, file_id, file:// and progress://).
-    file_service: FileService | None = None
-    files_api: FilesAPIService | None = None
-    maintenance: MaintenanceService | None = None
-    legacy_storage: ImageStorageService | None = None
     # Handle store: either opened by the lifespan (``store_opener``) or supplied
     # by the caller (``store``), in which case the caller also closes it.
     store_opener: Callable[[], ImageStore] | None = None
@@ -224,8 +214,12 @@ def build_services(
     selection_config: ModelSelectionConfig | None = None,
     registry: ModelRegistry | None = None,
 ) -> AppServices:
-    """Construct the services once (app factory). Opens nothing and calls no network."""
-    gemini_config = gemini_config or GeminiConfig.from_env()
+    """Construct the services once (app factory). Opens nothing and calls no network.
+
+    ``gemini_config`` is accepted for callers of the 0.5 signature; since 0.6 T7
+    removed the Files API services nothing reads it (each tier has its own config).
+    """
+    del gemini_config
     registry = registry or load_registry()
     out_dir = server_config.image_output_dir
     progress = ProgressTracker()
@@ -242,10 +236,6 @@ def build_services(
         registry=registry,
     )
 
-    legacy_client = GeminiClient(server_config, gemini_config)
-    database = ImageDatabaseService(db_path=os.path.join(out_dir, "images.db"))
-    files_api = FilesAPIService(legacy_client, database)
-
     return AppServices(
         server_config=server_config,
         engine=engine,
@@ -254,11 +244,6 @@ def build_services(
         ),
         registry=registry,
         progress=progress,
-        file_service=FileService(legacy_client),
-        files_api=files_api,
-        maintenance=MaintenanceService(files_api, database, out_dir),
-        # 0.4.7 and earlier wrote NB2/Pro images here; read-only since 0.4.8.
-        legacy_storage=ImageStorageService(gemini_config, os.path.join(out_dir, "temp_images")),
         store_opener=lambda: ImageStore.open(out_dir, retention_days=retention_days_from_env()),
     )
 

@@ -17,8 +17,8 @@ if TYPE_CHECKING:
 
 # SEP-2549 cache hints, for list/discovery results only. Those depend only on
 # deployment config, so every caller may share them for five minutes.
-# `resources/read` is deliberately absent: progress resources are live, and
-# per-user resources must never be marked shareable. Handshake-era (legacy)
+# `resources/read` is deliberately absent: per-user resources must never be
+# marked shareable (the model list sets its own hint per read). Handshake-era (legacy)
 # responses carry no cache fields at all.
 LIST_CACHE_TTL_SECONDS: Final = 300
 LIST_CACHE_SCOPE: Final = "public"
@@ -63,10 +63,10 @@ class NanoBananaMCP:
             )
         )
 
-        # Register components
+        # Register components. No MCP prompts: their content moves to the companion
+        # Skill (design 3.10).
         self._register_tools()
         self._register_resources()
-        self._register_prompts()
 
     @staticmethod
     def _load_registry(services: "AppServices | None") -> "ModelRegistry":
@@ -94,72 +94,82 @@ class NanoBananaMCP:
 
     def _get_server_instructions(self) -> str:
         """Get server description and instructions."""
+        if self.compat_active:
+            return (
+                "Image generation and editing with Google's Gemini image models, serving the "
+                "0.4-compatible tools (NANOBANANA_COMPAT=0.4): generate_image, upload_file "
+                "and show_output_stats. Results carry image_id handles."
+            )
         return (
-            "This server exposes image generation & editing powered by "
-            "Gemini 3.1 Flash Image (aka 'nano banana 2') by default — "
-            "Flash-speed generation with 4K resolution, Google Search grounding, "
-            "and subject consistency. Also supports Gemini 3 Pro Image for maximum "
-            "reasoning quality, and legacy Gemini 2.5 Flash Image. "
-            "Returns images as real MCP image content blocks, and also provides structured "
-            "JSON with metadata and reproducibility hints."
+            "Image generation and editing with Google's Gemini image models (nano banana "
+            "2 by default, Pro, and Flash). generate_image creates images, edit_image changes "
+            "one; both return image_id handles that later calls accept. list_images lists the "
+            "stored handles, delete_images removes them (dry run by default), list_models "
+            "shows the tiers, their capabilities and prices."
         )
+
+    @property
+    def compat_active(self) -> bool:
+        """``NANOBANANA_COMPAT=0.4`` takes effect in the local profile only (design 10.5)."""
+        return self.config.compat == "0.4" and self.config.profile == "local"
 
     def _register_tools(self) -> None:
         """Register all tools, in tool-name order.
 
         FastMCP lists tools in registration order, and MCP 2026-07-28 asks for a
-        deterministic tools/list, so the order is fixed here by name.
+        deterministic tools/list, so the order is fixed here by name. With
+        ``NANOBANANA_COMPAT=0.4`` (local profile) the whole surface is the 0.4 one
+        instead (design 10.5): no new tool is mixed in.
         """
+        from ..tools.compat import compat_registrations
+        from ..tools.delete_images import register_delete_images_tool
         from ..tools.edit_image import register_edit_image_tool
         from ..tools.generate_image import register_generate_image_tool
+        from ..tools.list_images import register_list_images_tool
         from ..tools.list_models import register_list_models_tool
-        from ..tools.maintenance import register_maintenance_tool
-        from ..tools.output_stats import register_output_stats_tool
-        from ..tools.upload_file import register_upload_file_tool
 
         tiers = self.registry.tier_names()
         # The profile fixes the schema (design 3.5/6.6): output_path and file paths
         # exist only in the local profile; the preview default follows NANOBANANA_PREVIEW.
         profile = self.config.profile
         preview_default = cast("Preview", self.config.preview_default)
-        registrations: dict[str, Callable[[FastMCP], None]] = {
-            "edit_image": lambda server: register_edit_image_tool(
-                server, tiers, profile=profile, preview_default=preview_default
-            ),
-            "generate_image": lambda server: register_generate_image_tool(
-                server, tiers, profile=profile, preview_default=preview_default
-            ),
-            "list_models": register_list_models_tool,
-            "maintenance": register_maintenance_tool,
-            "show_output_stats": register_output_stats_tool,
-            "upload_file": register_upload_file_tool,
-        }
+        if self.config.compat and not self.compat_active:
+            self.logger.warning(
+                "NANOBANANA_COMPAT=%s is ignored in the %s profile; serving the 0.6 tools",
+                self.config.compat, profile,
+            )
+        registrations: dict[str, Callable[[FastMCP], None]]
+        if self.compat_active:
+            self.logger.warning(
+                "NANOBANANA_COMPAT=0.4: serving the 0.4 tool surface (removed in 1.0.0)"
+            )
+            registrations = compat_registrations(tiers)
+        else:
+            registrations = {
+                "delete_images": lambda server: register_delete_images_tool(
+                    server, profile=profile
+                ),
+                "edit_image": lambda server: register_edit_image_tool(
+                    server, tiers, profile=profile, preview_default=preview_default
+                ),
+                "generate_image": lambda server: register_generate_image_tool(
+                    server, tiers, profile=profile, preview_default=preview_default
+                ),
+                "list_images": lambda server: register_list_images_tool(
+                    server, profile=profile
+                ),
+                "list_models": register_list_models_tool,
+            }
         for name in sorted(registrations):
             registrations[name](self.server)
 
     def _register_resources(self) -> None:
-        """Register all resources with the server."""
-        from ..resources.file_metadata import register_file_metadata_resource
+        """Image handles and the model list (design 3.9); the 0.4 resources are gone."""
         from ..resources.image_handles import register_image_resources
         from ..resources.models import register_models_resource
-        from ..resources.operation_status import register_operation_status_resources
-        from ..resources.template_catalog import register_template_catalog_resource
 
-        register_file_metadata_resource(self.server)
-        register_template_catalog_resource(self.server)
-        register_operation_status_resources(self.server)
         register_image_resources(self.server)
         register_models_resource(self.server)
-
-    def _register_prompts(self) -> None:
-        """Register all prompts with the server."""
-        from ..prompts.design import register_design_prompts
-        from ..prompts.editing import register_editing_prompts
-        from ..prompts.photography import register_photography_prompts
-
-        register_photography_prompts(self.server)
-        register_design_prompts(self.server)
-        register_editing_prompts(self.server)
 
     def run(self) -> None:
         """Start the server."""

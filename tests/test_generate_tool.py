@@ -496,6 +496,7 @@ async def test_output_path_relative_or_dotdot_is_rejected_from_the_working_dir(
     ("https://images.example:99999/a.png", "invalid_argument"),
     ("https://images.example:abc/a.png", "invalid_argument"),
     ("https://images.example:0/a.png", "invalid_argument"),
+    ("https://[secret/a.png", "invalid_argument"),  # L2c P3-1: urlsplit ValueError
 ])
 async def test_bad_https_references_fail_cleanly_without_echoing_secrets(
     tmp_path: Path, store, ref: str, code: str

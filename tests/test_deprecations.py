@@ -1,4 +1,4 @@
-"""0.5.x deprecation notices (design 10.5): behaviour unchanged, notice in the result."""
+"""Deprecation notices (design 10.5): 0.5 announced them; 0.6 serves them only in compat."""
 
 import logging
 
@@ -15,10 +15,12 @@ pytestmark = pytest.mark.unit
 
 
 def test_deprecated_feature_list() -> None:
+    # 0.6: maintenance is gone entirely (not even in the compat surface, design 10.5);
+    # show_output_stats now reports its replacement (list_images) too.
     assert DEPRECATED_FEATURES == (
         "file_id",
-        "maintenance",
         "mode",
+        "show_output_stats",
         "system_instruction",
         "upload_file",
     )
@@ -32,12 +34,14 @@ def test_notice_shape_and_stderr_warning(feature: str, caplog: pytest.LogCapture
     assert notice["removed_in"] == "0.6.0"
     assert notice["replacement"]
     assert f"'{feature}' is deprecated" in notice["message"]
+    assert "NANOBANANA_COMPAT=0.4" in notice["message"] and "1.0.0" in notice["message"]
     assert [r.levelno for r in caplog.records] == [logging.WARNING]
 
 
-def test_unknown_feature_is_a_programming_error() -> None:
+@pytest.mark.parametrize("feature", ["prompt", "maintenance"])
+def test_unknown_feature_is_a_programming_error(feature: str) -> None:
     with pytest.raises(KeyError):
-        deprecation_notice("prompt")
+        deprecation_notice(feature)
 
 
 @pytest.mark.parametrize(

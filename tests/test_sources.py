@@ -782,3 +782,20 @@ def test_decompression_bomb_is_input_too_large() -> None:
         check_image_bytes(_png_header(20000, 20000), SourcePolicy(), "x")
     assert code_of(e) == "input_too_large"
     assert e.value.details.get("max_pixels") == SourcePolicy().max_pixels
+
+
+# --- R-T-P11-007-L2c P3-1: malformed https address -------------------------------------------
+
+
+@pytest.mark.parametrize("url", ["https://[bad/a.png", "https://[::1/a.png",
+                                 "https://user:secret@[bad/a.png", "HTTPS://[x/secret.png"])
+def test_https_malformed_brackets_are_invalid_argument_without_echo(
+    store, allowed: Path, url: str
+) -> None:
+    r, conns, seen = https_resolver(store, allowed)
+    with pytest.raises(ToolCallError) as e:
+        r.resolve(url)
+    assert code_of(e) == "invalid_argument"
+    assert conns == [] and seen == []  # no DNS lookup, no connection
+    rendered = f"{e.value} {e.value.message} {e.value.details}"
+    assert "[" not in rendered and "secret" not in rendered and "bad" not in rendered
