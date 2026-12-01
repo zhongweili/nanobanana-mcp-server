@@ -5,6 +5,26 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.5.0] - 2026-11-30
+
+Tool names, parameters and results are unchanged from 0.4.8. 0.6.0 will change the tool surface; this release warns about the parts that go away.
+
+### Added
+- **MCP 2026-07-28 support**: The server now answers both the stateless 2026-07-28 protocol (`server/discover`, per-request `_meta`, no `initialize`) and the handshake protocol up to 2025-11-25, on the same STDIO process. Clients that use the new protocol also get cache hints on `tools/list`, `resources/templates/list` and `server/discover` (`ttlMs: 300000`, `cacheScope: public`). Older clients see no change.
+- **Deprecation notices**: When a call uses something 0.6.0 removes (`generate_image`'s `file_id`, `mode` other than `auto`, `system_instruction`; the `upload_file` and `maintenance` tools), the result carries `structured_content.deprecations` with the replacement, and a warning is logged to stderr. Behaviour is otherwise unchanged.
+- **Protocol contract tests** (`tests/contract/`): a full `tools/list` snapshot, one tool call under each protocol era, protocol-version negotiation edges, and a STDIO subprocess check that every stdout line is a JSON-RPC message.
+
+### Changed
+- **FastMCP 4**: Depends on `fastmcp>=4.2,<5` (was `>=2.11.0,<3`). `ToolResult` is imported from `fastmcp.tools.base`.
+- **Deterministic `tools/list`**: Tools are registered in name order (`generate_image`, `maintenance`, `show_output_stats`, `upload_file`).
+- **Server version**: `serverInfo.version` now reports the package version instead of the FastMCP version.
+- **Schema details from FastMCP 4**: Each tool's `inputSchema` now states `additionalProperties: false`. Unknown arguments were already rejected in 0.4.x; the schema now says so. FastMCP's own tool metadata moved from `_meta._fastmcp` to `_meta.fastmcp`. The non-standard `description` key inside `show_output_stats`'s annotations is no longer sent; the tool description itself is unchanged.
+
+### Fixed
+- **Coverage configuration**: `[tool.coverage.run] source` and ruff's `known-first-party` now name `nanobanana_mcp_server` instead of top-level packages that do not exist, so coverage is actually measured.
+- **`fastmcp.json`**: Dependencies and environment variables now match `pyproject.toml` and the code.
+- **Dev tooling**: `ruff` and `mypy` are in the default `dev` dependency group, so `uv sync` installs them.
+
 ## [0.4.8] - 2026-11-30
 
 ### Changed

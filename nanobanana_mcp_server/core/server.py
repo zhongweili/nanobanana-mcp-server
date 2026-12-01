@@ -1,6 +1,19 @@
-from fastmcp import FastMCP
 import logging
+from typing import TYPE_CHECKING, Final
+
+from fastmcp import FastMCP
+
+from .. import __version__
 from ..config.settings import ServerConfig
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
+# SEP-2549 cache hints for tools/list, resources/templates/list and server/discover.
+# The tool list only depends on deployment config, so every caller may share it.
+# Handshake-era (legacy) responses carry no cache fields at all.
+LIST_CACHE_TTL_SECONDS: Final = 300
+LIST_CACHE_SCOPE: Final = "public"
 
 
 class NanoBananaMCP:
@@ -13,8 +26,11 @@ class NanoBananaMCP:
         # Initialize FastMCP server
         self.server = FastMCP(
             name=config.server_name,
+            version=__version__,
             instructions=self._get_server_instructions(),
             mask_error_details=config.mask_error_details,
+            cache_ttl=LIST_CACHE_TTL_SECONDS,
+            cache_scope=LIST_CACHE_SCOPE,
         )
 
         # Register components
@@ -34,23 +50,31 @@ class NanoBananaMCP:
             "JSON with metadata and reproducibility hints."
         )
 
-    def _register_tools(self):
-        """Register all tools with the server."""
-        from ..tools.generate_image import register_generate_image_tool
-        from ..tools.upload_file import register_upload_file_tool
-        from ..tools.output_stats import register_output_stats_tool
-        from ..tools.maintenance import register_maintenance_tool
+    def _register_tools(self) -> None:
+        """Register all tools, in tool-name order.
 
-        register_generate_image_tool(self.server)
-        register_upload_file_tool(self.server)
-        register_output_stats_tool(self.server)
-        register_maintenance_tool(self.server)
+        FastMCP lists tools in registration order, and MCP 2026-07-28 asks for a
+        deterministic tools/list, so the order is fixed here by name.
+        """
+        from ..tools.generate_image import register_generate_image_tool
+        from ..tools.maintenance import register_maintenance_tool
+        from ..tools.output_stats import register_output_stats_tool
+        from ..tools.upload_file import register_upload_file_tool
+
+        registrations: dict[str, Callable[[FastMCP], None]] = {
+            "generate_image": register_generate_image_tool,
+            "maintenance": register_maintenance_tool,
+            "show_output_stats": register_output_stats_tool,
+            "upload_file": register_upload_file_tool,
+        }
+        for name in sorted(registrations):
+            registrations[name](self.server)
 
     def _register_resources(self):
         """Register all resources with the server."""
         from ..resources.file_metadata import register_file_metadata_resource
-        from ..resources.template_catalog import register_template_catalog_resource
         from ..resources.operation_status import register_operation_status_resources
+        from ..resources.template_catalog import register_template_catalog_resource
 
         register_file_metadata_resource(self.server)
         register_template_catalog_resource(self.server)
@@ -58,9 +82,9 @@ class NanoBananaMCP:
 
     def _register_prompts(self):
         """Register all prompts with the server."""
-        from ..prompts.photography import register_photography_prompts
         from ..prompts.design import register_design_prompts
         from ..prompts.editing import register_editing_prompts
+        from ..prompts.photography import register_photography_prompts
 
         register_photography_prompts(self.server)
         register_design_prompts(self.server)

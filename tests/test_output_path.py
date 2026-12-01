@@ -9,16 +9,18 @@ This module tests the output_path feature, including:
 """
 
 import os
-import pytest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+import pytest
+
+from nanobanana_mcp_server.core.exceptions import ValidationError
 from nanobanana_mcp_server.utils.validation_utils import (
+    IMAGE_EXTENSIONS,
     resolve_output_path,
     validate_output_path,
-    IMAGE_EXTENSIONS,
 )
-from nanobanana_mcp_server.core.exceptions import ValidationError
+from tests._helpers import registered_tools
 
 
 class TestResolveOutputPath:
@@ -239,15 +241,16 @@ class TestOutputPathToolParameter:
 
     def test_generate_image_accepts_output_path(self):
         """Verify generate_image function accepts output_path parameter."""
-        from nanobanana_mcp_server.tools.generate_image import register_generate_image_tool
         from fastmcp import FastMCP
+
+        from nanobanana_mcp_server.tools.generate_image import register_generate_image_tool
 
         server = FastMCP("test")
         register_generate_image_tool(server)
 
         # Access the registered tool through FastMCP's internal structure
         # FastMCP Tool stores parameters as a JSON schema, not a function reference
-        tools = list(server._tool_manager._tools.values())
+        tools = registered_tools(server)
         assert len(tools) > 0
         tool = tools[0]
         properties = tool.parameters.get("properties", {})
@@ -255,13 +258,14 @@ class TestOutputPathToolParameter:
 
     def test_output_path_has_correct_default(self):
         """Verify output_path defaults to None (not required)."""
-        from nanobanana_mcp_server.tools.generate_image import register_generate_image_tool
         from fastmcp import FastMCP
+
+        from nanobanana_mcp_server.tools.generate_image import register_generate_image_tool
 
         server = FastMCP("test")
         register_generate_image_tool(server)
 
-        tools = list(server._tool_manager._tools.values())
+        tools = registered_tools(server)
         assert len(tools) > 0
         tool = tools[0]
         # In JSON schema, optional params with default None are not in "required"
@@ -274,40 +278,45 @@ class TestEnhancedImageServiceOutputPath:
 
     def test_generate_images_accepts_output_path(self):
         """Verify generate_images method accepts output_path parameter."""
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
         import inspect
+
+        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
 
         sig = inspect.signature(EnhancedImageService.generate_images)
         assert "output_path" in sig.parameters
 
     def test_edit_image_by_file_id_accepts_output_path(self):
         """Verify edit_image_by_file_id accepts output_path parameter."""
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
         import inspect
+
+        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
 
         sig = inspect.signature(EnhancedImageService.edit_image_by_file_id)
         assert "output_path" in sig.parameters
 
     def test_edit_image_by_path_accepts_output_path(self):
         """Verify edit_image_by_path accepts output_path parameter."""
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
         import inspect
+
+        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
 
         sig = inspect.signature(EnhancedImageService.edit_image_by_path)
         assert "output_path" in sig.parameters
 
     def test_process_generated_image_accepts_output_path(self):
         """Verify _process_generated_image accepts output_path parameter."""
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
         import inspect
+
+        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
 
         sig = inspect.signature(EnhancedImageService._process_generated_image)
         assert "output_path" in sig.parameters
 
     def test_process_edited_image_accepts_output_path(self):
         """Verify _process_edited_image accepts output_path parameter."""
-        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
         import inspect
+
+        from nanobanana_mcp_server.services.enhanced_image_service import EnhancedImageService
 
         sig = inspect.signature(EnhancedImageService._process_edited_image)
         assert "output_path" in sig.parameters

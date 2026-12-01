@@ -5,12 +5,13 @@ import os
 from typing import Annotated, Literal
 
 from fastmcp import Context, FastMCP
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools.base import ToolResult
 from mcp.types import TextContent
 from pydantic import Field
 
 from ..config.constants import MAX_INPUT_IMAGES
 from ..config.settings import ModelTier, ThinkingLevel
+from ..core.deprecations import generate_image_deprecations, with_deprecations
 from ..core.exceptions import ValidationError
 from ..utils.validation_utils import validate_input_image_path, validate_output_path
 
@@ -181,6 +182,10 @@ def register_generate_image_tool(server: FastMCP):
 
             # Validate output_path if provided
             validate_output_path(output_path)
+
+            deprecations = generate_image_deprecations(
+                file_id=file_id, mode=mode, system_instruction=system_instruction
+            )
 
             # Auto-detect mode based on inputs
             detected_mode = mode
@@ -451,7 +456,10 @@ def register_generate_image_tool(server: FastMCP):
                         "message": summary,
                         "mode": detected_mode,
                     }
-                    return ToolResult(content=content, structured_content=structured_content)
+                    return ToolResult(
+                        content=content,
+                        structured_content=with_deprecations(structured_content, deprecations),
+                    )
 
                 # Replace thumbnails with full-resolution images if requested
                 if effective_return_full_image:
@@ -627,7 +635,10 @@ def register_generate_image_tool(server: FastMCP):
                 f"Successfully {action_verb} {len(thumbnail_images)} images in {detected_mode} mode"
             )
 
-            return ToolResult(content=content, structured_content=structured_content)
+            return ToolResult(
+                content=content,
+                structured_content=with_deprecations(structured_content, deprecations),
+            )
 
         except ValidationError as e:
             logger.error(f"Validation error in generate_image: {e}")

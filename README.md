@@ -1,5 +1,8 @@
 # Nano Banana MCP Server 🍌
 
+> [!IMPORTANT]
+> **Coming in 0.6.0: a new tool surface.** `generate_image` will only generate and a new `edit_image` tool will edit. Images will be referenced by `image_id` instead of Files API `file_id`. `upload_file`, `show_output_stats` and `maintenance` will be replaced, and `mode` and `system_instruction` removed. 0.5.x works exactly like 0.4.x but reports these uses in `structured_content.deprecations`. If your own scripts or prompts hard-code the old parameter names, pin `uvx nanobanana-mcp-server@0.5` until you have migrated.
+
 A production-ready **Model Context Protocol (MCP)** server that provides AI-powered image generation capabilities through Google's **Gemini** models with intelligent model selection.
 
 ## ⭐ NEW: Nano Banana 2 — Gemini 3.1 Flash Image! 🍌🚀

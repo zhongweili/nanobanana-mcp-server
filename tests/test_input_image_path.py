@@ -4,6 +4,7 @@ import pytest
 
 from nanobanana_mcp_server.core.exceptions import ValidationError
 from nanobanana_mcp_server.utils.validation_utils import validate_input_image_path
+from tests._helpers import registered_tools
 
 
 @pytest.mark.unit
@@ -84,7 +85,7 @@ def test_generate_image_rejects_non_image_before_reading(monkeypatch, tmp_path):
     monkeypatch.setattr("nanobanana_mcp_server.services.get_model_selector", lambda: selector)
     server = FastMCP("test")
     register_generate_image_tool(server)
-    generate_image = next(iter(server._tool_manager._tools.values())).fn
+    generate_image = registered_tools(server)[0].fn
 
     with pytest.raises(ValidationError, match="must be an image file"):
         generate_image(prompt="edit this", mode="edit", input_image_path_1=str(secret))

@@ -1,0 +1,341 @@
+{
+  "cacheScope": "public",
+  "resultType": "complete",
+  "tools": [
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Generate or edit images (Multi-Model: Flash & Pro)"
+      },
+      "description": "Generate new images or edit existing images using natural language instructions.\n\nSupports multiple input modes:\n1. Pure generation: Just provide a prompt to create new images\n2. Multi-image conditioning: Provide up to 3 input images using input_image_path_1/2/3 parameters\n3. File ID editing: Edit previously uploaded images using Files API ID\n4. File path editing: Edit local images by providing single input image path\n\nAutomatically detects mode based on parameters or can be explicitly controlled.\nInput images are read from the local filesystem to avoid massive token usage.\nReturns both MCP image content blocks and structured JSON with metadata.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "enum": [
+                  "1:1",
+                  "2:3",
+                  "3:2",
+                  "3:4",
+                  "4:3",
+                  "4:5",
+                  "5:4",
+                  "9:16",
+                  "16:9",
+                  "21:9",
+                  "4:1",
+                  "1:4",
+                  "8:1",
+                  "1:8"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional output aspect ratio (e.g., '16:9'). Standard: 1:1, 2:3, 3:2, 3:4, 4:3, 4:5, 5:4, 9:16, 16:9, 21:9. Extreme (nb2 only): 4:1, 1:4, 8:1, 1:8."
+          },
+          "enable_grounding": {
+            "default": true,
+            "description": "Enable Google Search grounding for factual accuracy (NB2 and Pro models). Useful for real-world subjects. Default: true.",
+            "type": "boolean"
+          },
+          "file_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Files API file ID to use as input/edit source (e.g., 'files/abc123'). If provided, this takes precedence over input_image_path_* parameters for the primary input."
+          },
+          "input_image_path_1": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Path to the first input image (png, jpg, jpeg, webp, or gif)."
+          },
+          "input_image_path_2": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Path to the second input image (png, jpg, jpeg, webp, or gif)."
+          },
+          "input_image_path_3": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Path to the third input image (png, jpg, jpeg, webp, or gif)."
+          },
+          "mode": {
+            "default": "auto",
+            "description": "Operation mode: 'generate' for new image creation, 'edit' for modifying existing images. Auto-detected based on input parameters if not specified.",
+            "type": "string"
+          },
+          "model_tier": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "auto",
+            "description": "Model tier: 'flash' (legacy, 1024px), 'nb2' (4K at Flash speed, default), 'pro' (max quality, 4K), or 'auto' (smart selection). Default: 'auto' - automatically selects nb2 or pro based on prompt."
+          },
+          "n": {
+            "default": 1,
+            "description": "Requested image count (model may return fewer).",
+            "maximum": 4,
+            "minimum": 1,
+            "type": "integer"
+          },
+          "negative_prompt": {
+            "anyOf": [
+              {
+                "maxLength": 1024,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Things to avoid (style, objects, text)."
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Output path for generated image(s). If a file path with extension (e.g., '/path/image.png'), saves directly to that path. If a directory path (e.g., '/path/to/dir/'), uses default filename in that directory. Any other path is rejected: a file path must end with .png, .jpg, .jpeg, .webp or .gif, and a new directory must end with '/'. If None, uses IMAGE_OUTPUT_DIR environment variable or ~/nanobanana-images."
+          },
+          "prompt": {
+            "description": "Clear, detailed image prompt. Include subject, composition, action, location, style, and any text to render. Use the aspect_ratio parameter to pin a specific canvas shape when needed.",
+            "maxLength": 8192,
+            "minLength": 1,
+            "type": "string"
+          },
+          "resolution": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": "high",
+            "description": "Output resolution: 'high', '4k', '2k', '1k'. 4K and 2K available with 'nb2' and 'pro' models. Default: 'high'."
+          },
+          "return_full_image": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Return full-resolution images in MCP response instead of thumbnails. Warning: full images can be large (3-7MB each for 4K). Default: uses RETURN_FULL_IMAGE env var, or false if not set."
+          },
+          "system_instruction": {
+            "anyOf": [
+              {
+                "maxLength": 512,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional system tone/style guidance."
+          },
+          "thinking_level": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Reasoning depth hint: 'low' (faster), 'high' (better quality). Applied to the 'nb2' model; 'high' also biases auto-selection toward Pro. Default: None (auto)."
+          }
+        },
+        "required": [
+          "prompt"
+        ],
+        "type": "object"
+      },
+      "name": "generate_image",
+      "title": "Generate or edit images (Multi-Model: Flash & Pro)"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "destructiveHint": true,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Maintenance and cleanup operations"
+      },
+      "description": "Perform maintenance operations following workflows.md patterns.\n\nAvailable operations:\n- cleanup_expired: Remove expired Files API entries from database\n- cleanup_local: Clean old local files based on age/LRU\n- check_quota: Check Files API storage usage vs. ~20GB budget\n- database_hygiene: Clean up database inconsistencies\n- full_cleanup: Run all cleanup operations in sequence",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "dry_run": {
+            "default": true,
+            "description": "If true, only report what would be done without making changes",
+            "type": "boolean"
+          },
+          "keep_count": {
+            "anyOf": [
+              {
+                "maximum": 1000,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For local cleanup: minimum number of recent files to keep"
+          },
+          "max_age_hours": {
+            "anyOf": [
+              {
+                "maximum": 8760,
+                "minimum": 1,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For local cleanup: maximum age in hours (default: 168 = 1 week)"
+          },
+          "operation": {
+            "description": "Maintenance operation to perform: 'cleanup_expired', 'cleanup_local', 'check_quota', 'database_hygiene', 'full_cleanup'",
+            "type": "string"
+          }
+        },
+        "required": [
+          "operation"
+        ],
+        "type": "object"
+      },
+      "name": "maintenance",
+      "title": "Maintenance and cleanup operations"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "title": "Show output directory stats"
+      },
+      "description": "Show statistics about the output directory and recently generated images.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {},
+        "type": "object"
+      },
+      "name": "show_output_stats",
+      "title": "Show output directory stats"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
+        "destructiveHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Upload file to Gemini Files API"
+      },
+      "description": "Upload a local file through the Gemini Files API and return its URI & metadata.\nUseful when the image is larger than 20MB or reused across prompts.",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "display_name": {
+            "anyOf": [
+              {
+                "maxLength": 256,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Optional display name for the uploaded file."
+          },
+          "path": {
+            "description": "Server-accessible file path to upload to Gemini Files API.",
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ],
+        "type": "object"
+      },
+      "name": "upload_file",
+      "title": "Upload file to Gemini Files API"
+    }
+  ],
+  "ttlMs": 300000
+}

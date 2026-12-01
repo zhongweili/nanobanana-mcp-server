@@ -1,6 +1,6 @@
 [project]
 name = "nanobanana-mcp-server"
-version = "0.4.8"
+version = "0.5.0"
 description = "A production-ready MCP server for AI-powered image generation using Gemini 3.1 Flash Image (Nano Banana 2, default), Gemini 3 Pro Image, and Gemini 2.5 Flash Image with intelligent model selection"
 authors = [
     { name = "zhongwei", email = "lizhongwei.nkcs@gmail.com" }
@@ -22,7 +22,7 @@ classifiers = [
 ]
 
 dependencies = [
-    "fastmcp>=2.11.0,<3",
+    "fastmcp>=4.2,<5",
     "google-genai>=1.57.0,<3",
     "pillow>=10.4.0",
     "python-dotenv>=1.0.1",
@@ -37,7 +37,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
-    "fastmcp>=2.11.0,<3",
+    "fastmcp>=4.2,<5",
     "ruff>=0.1.0",
     "pytest>=7.0.0",
     "pytest-asyncio>=0.21.0",
@@ -142,7 +142,7 @@ exclude = [
 max-complexity = 10
 
 [tool.ruff.isort]
-known-first-party = ["config", "core", "services", "tools", "resources", "prompts", "utils"]
+known-first-party = ["nanobanana_mcp_server"]
 force-sort-within-sections = true
 
 [tool.pytest.ini_options]
@@ -164,7 +164,7 @@ filterwarnings = [
 ]
 
 [tool.coverage.run]
-source = ["config", "core", "services", "tools", "resources", "prompts", "utils"]
+source = ["nanobanana_mcp_server"]
 omit = [
     "*/tests/*",
     "*/__init__.py",
@@ -232,4 +232,6 @@ extend-exclude = '''
 dev = [
     "build>=1.4.2",
     "twine>=6.2.0",
+    "ruff>=0.14",
+    "mypy>=1.19",
 ]

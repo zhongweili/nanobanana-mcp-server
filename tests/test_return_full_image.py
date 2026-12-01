@@ -16,6 +16,7 @@ from fastmcp.utilities.types import Image as MCPImage
 import pytest
 
 from nanobanana_mcp_server.config.settings import ServerConfig
+from tests._helpers import registered_tools
 
 pytestmark = pytest.mark.unit
 
@@ -114,7 +115,7 @@ class TestReturnFullImageToolParameter:
         server = FastMCP("test")
         register_generate_image_tool(server)
 
-        tools = list(server._tool_manager._tools.values())
+        tools = registered_tools(server)
         assert len(tools) > 0
         tool = tools[0]
         properties = tool.parameters.get("properties", {})
@@ -129,7 +130,7 @@ class TestReturnFullImageToolParameter:
         server = FastMCP("test")
         register_generate_image_tool(server)
 
-        tools = list(server._tool_manager._tools.values())
+        tools = registered_tools(server)
         assert len(tools) > 0
         tool = tools[0]
         required = tool.parameters.get("required", [])

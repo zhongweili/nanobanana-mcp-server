@@ -1,18 +1,18 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-10-17/server.schema.json",
   "name": "io.github.zhongweili/nanobanana-mcp-server",
-  "description": "AI image generation with Gemini 3 Pro (4K) and 2.5 Flash. Smart model selection.",
+  "description": "AI image generation with Gemini 3.1 Flash Image (default), 3 Pro, and 2.5 Flash.",
   "repository": {
     "url": "https://github.com/zhongweili/nanobanana-mcp-server",
     "source": "github"
   },
-  "version": "0.4.8",
+  "version": "0.5.0",
   "packages": [
     {
       "registryType": "pypi",
       "registryBaseUrl": "https://pypi.org",
       "identifier": "nanobanana-mcp-server",
-      "version": "0.4.8",
+      "version": "0.5.0",
       "transport": {
         "type": "stdio"
       }

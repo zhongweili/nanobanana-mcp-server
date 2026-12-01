@@ -17,12 +17,12 @@
   },
   "server": {
     "name": "nanobanana-mcp-server",
-    "version": "0.4.8",
-    "description": "AI-powered image generation using Gemini 2.5 Flash Image",
+    "version": "0.5.0",
+    "description": "AI image generation with Gemini 3.1 Flash Image (Nano Banana 2, default), Gemini 3 Pro Image, and Gemini 2.5 Flash Image",
     "entrypoint": "nanobanana_mcp_server.server:create_app",
     "dependencies": [
-      "fastmcp>=2.11.0,<3",
-      "google-genai>=0.3.0",
+      "fastmcp>=4.2,<5",
+      "google-genai>=1.57.0,<3",
       "pillow>=10.4.0",
       "python-dotenv>=1.0.1",
       "pydantic>=2.0.0"
@@ -35,12 +35,55 @@
     ],
     "environment": {
       "GEMINI_API_KEY": {
-        "required": true,
-        "description": "Google Gemini API key for image generation"
+        "required": false,
+        "description": "Google Gemini API key. Required unless Vertex AI auth is configured"
       },
       "GOOGLE_API_KEY": {
         "required": false,
         "description": "Alternative name for Gemini API key"
+      },
+      "GEMINI_BASE_URL": {
+        "required": false,
+        "description": "Custom Gemini API base URL (API key auth only)"
+      },
+      "NANOBANANA_AUTH_METHOD": {
+        "required": false,
+        "default": "auto",
+        "description": "Authentication method (auto, api_key, vertex_ai)"
+      },
+      "GCP_PROJECT_ID": {
+        "required": false,
+        "description": "Google Cloud project for Vertex AI auth (alias: GOOGLE_CLOUD_PROJECT)"
+      },
+      "GCP_REGION": {
+        "required": false,
+        "description": "Google Cloud region for Vertex AI auth (alias: GOOGLE_CLOUD_LOCATION)"
+      },
+      "NANOBANANA_MODEL": {
+        "required": false,
+        "default": "auto",
+        "description": "Default model tier (auto, nb2, pro, flash)"
+      },
+      "NANOBANANA_NB2_MODEL": {
+        "required": false,
+        "description": "Override the Gemini model ID used for the nb2 tier"
+      },
+      "NANOBANANA_PRO_MODEL": {
+        "required": false,
+        "description": "Override the Gemini model ID used for the pro tier"
+      },
+      "NANOBANANA_FLASH_MODEL": {
+        "required": false,
+        "description": "Override the Gemini model ID used for the flash tier"
+      },
+      "IMAGE_OUTPUT_DIR": {
+        "required": false,
+        "description": "Directory for generated images (default: ~/nanobanana-images)"
+      },
+      "RETURN_FULL_IMAGE": {
+        "required": false,
+        "default": "false",
+        "description": "Return full-resolution images instead of thumbnails"
       },
       "LOG_LEVEL": {
         "required": false,
@@ -66,6 +109,11 @@
         "required": false,
         "default": "9000",
         "description": "Port for HTTP transport"
+      },
+      "FASTMCP_MASK_ERRORS": {
+        "required": false,
+        "default": "false",
+        "description": "Mask internal error details in tool errors"
       }
     }
   }

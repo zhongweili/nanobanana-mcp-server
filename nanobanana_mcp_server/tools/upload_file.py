@@ -1,9 +1,12 @@
-from typing import Annotated, Optional
-from pydantic import Field
-from fastmcp import FastMCP, Context
-from fastmcp.tools.tool import ToolResult
-from ..core.exceptions import ValidationError, FileOperationError
 import logging
+from typing import Annotated
+
+from fastmcp import Context, FastMCP
+from fastmcp.tools.base import ToolResult
+from pydantic import Field
+
+from ..core.deprecations import deprecation_notice
+from ..core.exceptions import FileOperationError, ValidationError
 
 
 def register_upload_file_tool(server: FastMCP):
@@ -27,7 +30,7 @@ def register_upload_file_tool(server: FastMCP):
             ),
         ],
         display_name: Annotated[
-            Optional[str],
+            str | None,
             Field(description="Optional display name for the uploaded file.", max_length=256),
         ] = None,
         ctx: Context = None,
@@ -40,6 +43,7 @@ def register_upload_file_tool(server: FastMCP):
 
         try:
             logger.info(f"Upload file request: path='{path}', display_name='{display_name}'")
+            deprecations = [deprecation_notice("upload_file")]
 
             # Get service (would be injected in real implementation)
             file_service = _get_file_service()
@@ -54,20 +58,32 @@ def register_upload_file_tool(server: FastMCP):
             logger.info(f"Successfully uploaded file: {metadata['name']}")
 
             return ToolResult(
-                content=[summary], structured_content={"success": True, "file": metadata}
+                content=[summary], structured_content={
+                    "success": True,
+                    "file": metadata,
+                    "deprecations": deprecations,
+                },
             )
 
         except ValidationError as e:
             logger.error(f"Validation error in upload_file: {e}")
             return ToolResult(
                 content=[f"Validation error: {e}"],
-                structured_content={"error": "validation_error", "message": str(e)},
+                structured_content={
+                    "error": "validation_error",
+                    "message": str(e),
+                    "deprecations": deprecations,
+                },
             )
         except FileOperationError as e:
             logger.error(f"File operation error in upload_file: {e}")
             return ToolResult(
                 content=[f"File upload failed: {e}"],
-                structured_content={"error": "file_operation_error", "message": str(e)},
+                structured_content={
+                    "error": "file_operation_error",
+                    "message": str(e),
+                    "deprecations": deprecations,
+                },
             )
         except Exception as e:
             logger.error(f"Unexpected error in upload_file: {e}")

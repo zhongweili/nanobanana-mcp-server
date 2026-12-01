@@ -1,0 +1,131 @@
+"""The same server answers both protocol eras: handshake (≤2025-11-25) and stateless (2026-07-28)."""
+
+from __future__ import annotations
+
+import base64
+from typing import Any
+
+from fastmcp import Client, FastMCP
+from fastmcp.exceptions import ToolError
+from mcp.types import ImageContent, TextContent
+import pytest
+
+from nanobanana_mcp_server import __version__
+
+from .conftest import PNG_BYTES, FakeImageService
+
+pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
+
+MODERN = "2026-07-28"
+LEGACY_NEGOTIATED = "2025-11-25"
+ERAS = [pytest.param("legacy", id="legacy"), pytest.param(MODERN, id="modern")]
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_generate_image_call_in_each_era(
+    app_server: FastMCP, fake_backend: FakeImageService, mode: str
+) -> None:
+    async with Client(app_server, mode=mode) as client:
+        result = await client.call_tool(
+            "generate_image", {"prompt": "a red cube", "model_tier": "nb2"}
+        )
+
+    assert result.is_error is False
+    text, image = result.content
+    assert isinstance(text, TextContent)
+    assert "Generated 1 image(s)" in text.text
+    assert isinstance(image, ImageContent)
+    assert image.mime_type == "image/png"
+    assert base64.b64decode(image.data) == PNG_BYTES
+
+    structured: dict[str, Any] = result.structured_content or {}
+    assert structured["model_tier"] == "nb2"
+    assert structured["returned"] == 1
+    assert "deprecations" not in structured  # nothing deprecated was used
+    assert len(fake_backend.calls) == 1
+    assert fake_backend.calls[0]["prompt"] == "a red cube"
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_deprecated_parameters_are_reported_in_each_era(
+    app_server: FastMCP, fake_backend: FakeImageService, mode: str
+) -> None:
+    async with Client(app_server, mode=mode) as client:
+        result = await client.call_tool(
+            "generate_image",
+            {"prompt": "a red cube", "mode": "generate", "system_instruction": "moody"},
+        )
+
+    structured = result.structured_content or {}
+    features = [d["feature"] for d in structured["deprecations"]]
+    assert features == ["mode", "system_instruction"]
+    assert all(d["removed_in"] == "0.6.0" for d in structured["deprecations"])
+    # Behaviour itself is unchanged: the call still generated the image.
+    assert structured["returned"] == 1
+    assert fake_backend.calls[0]["system_instruction"] == "moody"
+
+
+# --- protocol negotiation edges ------------------------------------------------
+
+
+async def test_legacy_client_negotiates_latest_handshake_version(app_server: FastMCP) -> None:
+    async with Client(app_server, mode="legacy") as client:
+        assert client.protocol_version == LEGACY_NEGOTIATED
+        assert client.initialize_result is not None
+        assert client.initialize_result.server_info.version == __version__
+
+
+async def test_modern_client_adopts_stateless_version(app_server: FastMCP) -> None:
+    async with Client(app_server, mode=MODERN) as client:
+        assert client.protocol_version == MODERN
+        assert client.initialize_result is None  # no handshake in the stateless era
+
+
+async def test_auto_mode_prefers_modern_era(app_server: FastMCP) -> None:
+    async with Client(app_server) as client:
+        assert client.protocol_version == MODERN
+
+
+@pytest.mark.parametrize(
+    ("mode", "ttl_ms", "scope"),
+    [
+        pytest.param(MODERN, 300_000, "public", id="modern-cacheable"),
+        pytest.param("legacy", 0, "private", id="legacy-not-cacheable"),
+    ],
+)
+async def test_list_cache_hints_follow_era(
+    app_server: FastMCP, mode: str, ttl_ms: int, scope: str
+) -> None:
+    async with Client(app_server, mode=mode) as client:
+        result = await client.list_tools_mcp()
+    raw = result.model_dump(by_alias=True, exclude_none=True)
+    assert (raw["ttlMs"], raw["cacheScope"]) == (ttl_ms, scope)
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_invalid_argument_is_rejected_in_each_era(
+    app_server: FastMCP, fake_backend: FakeImageService, mode: str
+) -> None:
+    async with Client(app_server, mode=mode) as client:
+        with pytest.raises(ToolError):
+            await client.call_tool("generate_image", {"prompt": "x", "n": 9})
+    assert fake_backend.calls == []
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_unknown_tool_is_an_error_in_each_era(app_server: FastMCP, mode: str) -> None:
+    async with Client(app_server, mode=mode) as client:
+        with pytest.raises(ToolError):
+            await client.call_tool("edit_image", {"image": "x"})  # arrives in 0.6, not 0.5
+
+
+@pytest.mark.parametrize("mode", ERAS)
+async def test_unknown_argument_is_rejected_in_each_era(
+    app_server: FastMCP, fake_backend: FakeImageService, mode: str
+) -> None:
+    # 0.4.x on FastMCP 2 rejected these too; FastMCP 4 now also says so in the
+    # schema (additionalProperties: false).
+    async with Client(app_server, mode=mode) as client:
+        with pytest.raises(ToolError, match="Unexpected keyword argument"):
+            await client.call_tool("generate_image", {"prompt": "x", "image_id": "img_1"})
+    assert fake_backend.calls == []

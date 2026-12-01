@@ -51,7 +51,7 @@ graph TB
 ### Core Technologies
 | Component | Technology | Version | Purpose |
 |-----------|------------|---------|---------|
-| **MCP Framework** | FastMCP | ≥2.11.0 | Server foundation and protocol handling |
+| **MCP Framework** | FastMCP | ≥4.2, <5 | Server foundation and protocol handling |
 | **AI Integration** | Google GenAI | ≥0.3.0 | Gemini 2.5 Flash Image API |
 | **Image Processing** | Pillow | ≥10.4.0 | Image manipulation and optimization |
 | **Validation** | Pydantic | ≥2.0.0 | Data validation and serialization |

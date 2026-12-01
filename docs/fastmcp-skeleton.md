@@ -34,7 +34,7 @@ from pydantic import Field
 from PIL import Image as PILImage
 
 from fastmcp import FastMCP, Context, Image as MCPImage
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools.base import ToolResult
 
 # --- Gemini SDK (official) ---
 from google import genai

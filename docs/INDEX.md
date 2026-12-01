@@ -114,7 +114,7 @@ scripts/
 ## 🛠️ Technical Stack
 
 ### Core Dependencies
-- **FastMCP** (≥2.11.0) - MCP server framework
+- **FastMCP** (≥4.2, <5) - MCP server framework
 - **Google GenAI** (≥0.3.0) - Gemini API integration
 - **Pillow** (≥10.4.0) - Image processing
 - **Pydantic** (≥2.0.0) - Data validation

@@ -7,6 +7,7 @@ from nanobanana_mcp_server.tools.generate_image import register_generate_image_t
 from nanobanana_mcp_server.tools.maintenance import register_maintenance_tool
 from nanobanana_mcp_server.tools.output_stats import register_output_stats_tool
 from nanobanana_mcp_server.tools.upload_file import register_upload_file_tool
+from tests._helpers import registered_tools
 
 pytestmark = pytest.mark.unit
 
@@ -14,9 +15,9 @@ pytestmark = pytest.mark.unit
 def _annotations(register) -> dict:
     server = FastMCP("test")
     register(server)
-    tools = list(server._tool_manager._tools.values())
+    tools = registered_tools(server)
     assert len(tools) == 1
-    return tools[0].annotations.model_dump(exclude_none=True)
+    return tools[0].annotations.model_dump(by_alias=True, exclude_none=True)
 
 
 def test_generate_image_is_not_read_only() -> None:

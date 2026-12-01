@@ -8,7 +8,7 @@
 
 ## Core Framework
 
-- **MCP framework:** `fastmcp>=2.11.0` — Application factory pattern via `create_app()`, tool/resource/prompt registration decorators
+- **MCP framework:** `fastmcp>=4.2,<5` — Application factory pattern via `create_app()`, tool/resource/prompt registration decorators
 - **Architecture:** Layered (Entry → Core → Services → Tools/Resources → Config/Utils)
 
 ## Key Dependencies
@@ -55,7 +55,7 @@
 
 ### 2026-01-06 — FastMCP over raw MCP SDK
 - **Background:** Needed MCP server with minimal boilerplate for decorator-based tool registration
-- **Choice:** `fastmcp>=2.11.0`
+- **Choice:** `fastmcp>=4.2,<5`
 - **Reason:** Native `@server.tool()`, `@server.resource()`, `@server.prompt()` decorators; built-in STDIO/HTTP transport; active development
 
 ### 2026-01-06 — Dual-model architecture (Flash + Pro)

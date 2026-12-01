@@ -1,8 +1,10 @@
 import os
 
-import pytest
 from fastmcp import FastMCP
 from fastmcp.utilities.types import Image as MCPImage
+import pytest
+
+from tests._helpers import registered_tools
 
 
 class _FakeModelSelector:
@@ -88,7 +90,7 @@ def _get_generate_image_fn():
 
     server = FastMCP("test")
     register_generate_image_tool(server)
-    tool = list(server._tool_manager._tools.values())[0]
+    tool = registered_tools(server)[0]
     return tool.fn
 
 

@@ -60,5 +60,5 @@ exclude = [
 max-complexity = 10
 
 [lint.isort]
-known-first-party = ["config", "core", "services", "tools", "resources", "prompts", "utils"]
+known-first-party = ["nanobanana_mcp_server"]
 force-sort-within-sections = true

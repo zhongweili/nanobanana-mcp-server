@@ -132,7 +132,7 @@ The codebase follows a **layered architecture** with clear separation of concern
 ### Dependency Management
 
 **Key Dependencies**:
-- `fastmcp>=2.11.0`: MCP server framework
+- `fastmcp>=4.2,<5`: MCP server framework
 - `google-genai>=0.3.0`: Gemini API integration
 - `pillow>=10.4.0`: Image processing utilities
 - `pydantic>=2.0.0`: Data validation and serialization

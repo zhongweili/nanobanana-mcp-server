@@ -418,7 +418,7 @@ class ImageService:
 from typing import Annotated, Optional, List
 from pydantic import Field
 from fastmcp import FastMCP, Context
-from fastmcp.tools.tool import ToolResult
+from fastmcp.tools.base import ToolResult
 from services.image_service import ImageService
 from core.exceptions import ValidationError
 import logging
