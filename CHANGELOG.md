@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.8] - 2026-11-30
+
+### Changed
+- **Default save location for NB2 and Pro**: When `output_path` is omitted, NB2 and Pro images (generated or edited) are now saved directly in `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`), next to Flash images, with a `_thumb.jpeg` thumbnail beside each one. They are never deleted automatically. Until 0.4.7 these images went to `IMAGE_OUTPUT_DIR/temp_images/` and were deleted once they were an hour old, the next time the server started or the image store was read.
+  - **If you used 0.4.7 or earlier**: NB2 and Pro images generated without `output_path` may already have been deleted from `temp_images/`. Anything still there is kept; 0.4.8 no longer deletes it. Flash images and images saved with `output_path` were never affected.
+- **`output_path` is stricter**: It must end with an image extension (`.png`, `.jpg`, `.jpeg`, `.webp`, `.gif`) or name a directory, either an existing one or a path ending with `/`. Any other path is rejected with an error. Before, a path without an extension was written as-is, so image bytes could overwrite any writable file (for example `~/.bashrc`).
+
+### Fixed
+- **`output_path` system-directory check**: The check now runs on the real path, after expanding `~` and resolving symlinks and `..`, and compares whole path components without regard to case. It now works on macOS, where `/etc` resolves to `/private/etc` and the old check never matched; `/System`, `/private/etc` and `/private/var/log` are also blocked. A symlink pointing into a system directory, or an image-named symlink pointing at a non-image file, is rejected.
+- **Image format check**: Edit paths now reject unsupported input MIME types (for example `image/bmp`) before calling Gemini. The check existed but its result was ignored everywhere.
+- **Tool annotations**: `generate_image` is no longer marked read-only (it writes files and uploads to Gemini). `maintenance` is marked destructive (it deletes files and database rows). `upload_file` is marked non-destructive.
+- **Version metadata**: `server.json` and `fastmcp.json` now carry the package version instead of `0.2.0` and `0.1.0`.
+
 ## [0.4.7] - 2026-11-20
 
 ### Added
@@ -118,6 +131,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Comprehensive test coverage
 - MIT License
 
+[0.4.8]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.4...v0.4.5

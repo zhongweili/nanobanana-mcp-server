@@ -72,7 +72,8 @@ def initialize_services(server_config: ServerConfig, gemini_config: GeminiConfig
     # Initialize enhanced services for workflows.md implementation
     out_dir = server_config.image_output_dir
     _image_database_service = ImageDatabaseService(db_path=os.path.join(out_dir, "images.db"))
-    # Use a subdirectory within the configured output directory for temp images
+    # Legacy store for images from 0.4.7 and earlier. New Pro/NB2 images are
+    # written to out_dir instead; nothing in temp_images is deleted.
     temp_images_dir = os.path.join(out_dir, "temp_images")
     _image_storage_service = ImageStorageService(gemini_config, temp_images_dir)
     _files_api_service = FilesAPIService(_gemini_client, _image_database_service)
@@ -91,12 +92,16 @@ def initialize_services(server_config: ServerConfig, gemini_config: GeminiConfig
     _pro_gemini_client = GeminiClient(server_config, pro_config)
 
     # Create Pro image service (Flash uses existing _file_image_service)
-    _pro_image_service = ProImageService(_pro_gemini_client, pro_config, _image_storage_service)
+    _pro_image_service = ProImageService(
+        _pro_gemini_client, pro_config, _image_storage_service, output_dir=out_dir
+    )
 
     # Create NB2 image service (Gemini 3.1 Flash Image — Flash speed + Pro quality)
     nb2_config = NanoBanana2Config.from_env()
     _nb2_gemini_client = GeminiClient(server_config, nb2_config)
-    _nb2_image_service = ProImageService(_nb2_gemini_client, nb2_config, _image_storage_service)
+    _nb2_image_service = ProImageService(
+        _nb2_gemini_client, nb2_config, _image_storage_service, output_dir=out_dir
+    )
 
     # Create model selector
     _model_selector = ModelSelector(

@@ -1,6 +1,10 @@
 """
 Image storage and serving service for handling large generated images.
-Provides file-based storage with TTL cleanup and thumbnail generation.
+Provides file-based storage with thumbnail generation.
+
+Expired images are no longer deleted: until 0.4.7 this store removed images an
+hour after they were generated, including images the user had no other copy of.
+``expires_at`` is still recorded for compatibility but nothing acts on it.
 """
 
 import os
@@ -9,7 +13,6 @@ import time
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple, Any
 from dataclasses import dataclass, asdict
-from datetime import datetime
 import json
 import base64
 import logging
@@ -55,19 +58,14 @@ class ImageStorageService:
         self.thumbnail_quality = 85
         self.max_thumbnail_bytes = 50 * 1024  # 50KB
 
-        # Ensure directories exist
-        self._setup_directories()
-
-        # Load existing metadata
+        # Load existing metadata. Directories are created on first store, so an
+        # unused store leaves nothing behind in the output directory.
         self.image_registry: Dict[str, StoredImageInfo] = self._load_registry()
-
-        # Cleanup on init
-        self._cleanup_expired()
 
     def _setup_directories(self) -> None:
         """Create necessary directories."""
-        self.base_dir.mkdir(exist_ok=True)
-        self.thumbnails_dir.mkdir(exist_ok=True)
+        self.base_dir.mkdir(parents=True, exist_ok=True)
+        self.thumbnails_dir.mkdir(parents=True, exist_ok=True)
 
     def _load_registry(self) -> Dict[str, StoredImageInfo]:
         """Load image registry from disk."""
@@ -103,30 +101,8 @@ class ImageStorageService:
             self.logger.error(f"Failed to save image registry: {e}")
 
     def _cleanup_expired(self) -> None:
-        """Remove expired images and their metadata."""
-        current_time = time.time()
-        expired_ids = []
-
-        for image_id, info in self.image_registry.items():
-            if current_time > info.expires_at:
-                expired_ids.append(image_id)
-
-                # Remove files
-                try:
-                    if os.path.exists(info.full_path):
-                        os.remove(info.full_path)
-                    if os.path.exists(info.thumbnail_path):
-                        os.remove(info.thumbnail_path)
-                except Exception as e:
-                    self.logger.error(f"Failed to remove expired image {image_id}: {e}")
-
-        # Remove from registry
-        for image_id in expired_ids:
-            del self.image_registry[image_id]
-
-        if expired_ids:
-            self.logger.info(f"Cleaned up {len(expired_ids)} expired images")
-            self._save_registry()
+        """Expiry deletion is disabled; stored images are kept until deleted explicitly."""
+        return
 
     def _generate_thumbnail(self, image_bytes: bytes, mime_type: str) -> Tuple[bytes, int, int]:
         """Generate thumbnail from image bytes."""
@@ -175,11 +151,14 @@ class ImageStorageService:
             image_bytes: Raw image data
             mime_type: MIME type (e.g., 'image/png')
             metadata: Additional metadata to store
-            ttl_seconds: Time to live, defaults to 1 hour
+            ttl_seconds: Recorded as ``expires_at`` for compatibility; nothing deletes
+                the image when it passes
 
         Returns:
             StoredImageInfo with paths and metadata
         """
+        self._setup_directories()
+
         # Generate unique ID
         image_id = str(uuid.uuid4())
 
@@ -241,7 +220,7 @@ class ImageStorageService:
             self._save_registry()
 
             self.logger.info(
-                f"Stored image {image_id}: {len(image_bytes)} bytes, expires at {datetime.fromtimestamp(expires_at)}"
+                f"Stored image {image_id}: {len(image_bytes)} bytes at {full_path}"
             )
             return info
 

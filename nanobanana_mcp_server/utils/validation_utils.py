@@ -280,6 +280,85 @@ def validate_aspect_ratio_string(aspect_ratio: str, *, allow_extreme: bool = Fal
         )
 
 
+# System directories that output_path must never write into. The check runs on
+# the real path (symlinks resolved), so the macOS real locations are listed
+# alongside the logical ones: /etc is /private/etc and /var is /private/var.
+_SYSTEM_DIR_PREFIXES = (
+    "/bin",
+    "/sbin",
+    "/usr/bin",
+    "/usr/sbin",
+    "/usr/lib",
+    "/usr/libexec",
+    "/etc",
+    "/var/log",
+    "/boot",
+    "/dev",
+    "/proc",
+    "/sys",
+    "/System",
+    "/private/etc",
+    "/private/var/log",
+)
+
+
+def _system_dir_roots() -> set[str]:
+    """Return casefolded system directory roots, both as written and resolved."""
+    roots: set[str] = set()
+    for prefix in _SYSTEM_DIR_PREFIXES:
+        roots.add(prefix.casefold())
+        roots.add(os.path.realpath(prefix).casefold())
+    return roots
+
+
+def _reject_system_dir(resolved: Path) -> None:
+    """Raise if a resolved path is inside a system directory.
+
+    Compares whole path components (``/etcetera`` is not ``/etc``) and ignores
+    case, because the default macOS filesystem is case-insensitive.
+    """
+    path_str = str(resolved).casefold()
+    for root in _system_dir_roots():
+        if path_str == root or path_str.startswith(root.rstrip("/") + "/"):
+            raise ValidationError(f"Cannot write to system directory: {root}")
+
+
+def _check_output_path(output_path: str) -> tuple[Path, bool]:
+    """Resolve and validate a non-empty output_path.
+
+    The real path (``~`` expanded, symlinks and ``..`` resolved) is checked, not
+    the string the caller passed.
+
+    Returns:
+        ``(resolved_path, is_directory)``.
+
+    Raises:
+        ValidationError: The real path is inside a system directory, or it is
+            neither a directory (existing, or written with a trailing path
+            separator) nor a path with an image extension.
+    """
+    expanded = os.path.expanduser(output_path)
+    resolved = Path(expanded).resolve()
+    _reject_system_dir(resolved)
+
+    ends_with_separator = expanded.endswith("/") or expanded.endswith(os.sep)
+    if ends_with_separator or resolved.is_dir():
+        if resolved.exists() and not resolved.is_dir():
+            raise ValidationError(
+                f"output_path names a directory but is an existing file: {output_path}"
+            )
+        return resolved, True
+
+    if resolved.suffix.lower() in IMAGE_EXTENSIONS:
+        return resolved, False
+
+    allowed = ", ".join(sorted(IMAGE_EXTENSIONS))
+    raise ValidationError(
+        f"output_path must end with an image extension ({allowed}) or with a path "
+        f"separator to mean a directory: {output_path}"
+    )
+
+
 def resolve_output_path(
     output_path: str | None,
     default_dir: str,
@@ -292,7 +371,11 @@ def resolve_output_path(
     Handles three modes:
     1. None: Use default directory with generated filename
     2. File path (with image extension): Use exact path, appending index for n > 1
-    3. Directory path: Use directory with generated filename
+    3. Directory path (existing, or ending with a path separator): Use directory
+       with generated filename
+
+    Any other path is rejected, as is a path whose real location is inside a
+    system directory. See ``validate_output_path``.
 
     Args:
         output_path: User-provided path (file, directory, or None)
@@ -302,6 +385,9 @@ def resolve_output_path(
 
     Returns:
         Absolute path where the image should be saved
+
+    Raises:
+        ValidationError: If output_path is not an acceptable output location.
 
     Examples:
         >>> resolve_output_path(None, "/default/dir", "gen.png")
@@ -322,43 +408,35 @@ def resolve_output_path(
         default_path.mkdir(parents=True, exist_ok=True)
         return str(default_path / default_filename)
 
-    # Expand ~ to home directory
-    expanded_path = os.path.expanduser(output_path)
-    resolved = Path(expanded_path).resolve()
+    if not output_path.strip():
+        raise ValidationError("output_path cannot be an empty string")
 
-    # Check if it looks like a file path (has a recognizable image extension)
-    if resolved.suffix.lower() in IMAGE_EXTENSIONS:
-        # Mode 2: Exact file path
-        resolved.parent.mkdir(parents=True, exist_ok=True)
+    resolved, is_directory = _check_output_path(output_path)
 
-        # For multiple images, append index to filename
-        if image_index > 1:
-            stem = resolved.stem
-            suffix = resolved.suffix
-            return str(resolved.parent / f"{stem}_{image_index}{suffix}")
-
-        return str(resolved)
-
-    # Check if it's an existing directory OR ends with a separator
-    if resolved.is_dir() or output_path.endswith(os.sep) or output_path.endswith("/"):
+    if is_directory:
         # Mode 3: Directory path - use generated filename
         resolved.mkdir(parents=True, exist_ok=True)
         return str(resolved / default_filename)
 
-    # Ambiguous case: no extension, not an existing directory
-    # Treat as a file path - user wants this exact name without extension
+    # Mode 2: Exact file path
     resolved.parent.mkdir(parents=True, exist_ok=True)
 
-    # For multiple images without extension, append index
+    # For multiple images, append index to filename
     if image_index > 1:
-        return str(resolved) + f"_{image_index}"
+        return str(resolved.parent / f"{resolved.stem}_{image_index}{resolved.suffix}")
 
     return str(resolved)
 
 
 def validate_output_path(output_path: str | None) -> None:
     """
-    Validate output path for basic issues.
+    Validate a user-provided output path.
+
+    The path must end with an image extension (``.png .jpg .jpeg .webp .gif``)
+    or name a directory: either an existing one or a path ending with a path
+    separator. The check runs on the real path, after expanding ``~`` and
+    resolving symlinks and ``..``, and rejects locations inside system
+    directories (including their macOS real paths such as ``/private/etc``).
 
     Args:
         output_path: User-provided output path
@@ -369,32 +447,7 @@ def validate_output_path(output_path: str | None) -> None:
     if output_path is None:
         return
 
-    # Check for empty string
     if not output_path.strip():
         raise ValidationError("output_path cannot be an empty string")
 
-    # Expand and resolve the path
-    expanded = os.path.expanduser(output_path)
-    resolved = Path(expanded).resolve()
-
-    # Check if parent directory exists or can be created
-    # We don't create it here, just validate it's not impossible
-    parent = resolved.parent
-    if not parent.exists():
-        # Check if any ancestor exists (to verify the path is valid)
-        current = parent
-        while current != current.parent:  # Stop at root
-            if current.exists():
-                break
-            current = current.parent
-        else:
-            # We got to root without finding an existing ancestor
-            # This is actually fine - we'll create the directories
-            pass
-
-    # Check for obviously problematic paths
-    path_str = str(resolved).lower()
-    dangerous_paths = ["/bin", "/sbin", "/usr/bin", "/usr/sbin", "/etc", "/var/log"]
-    for dangerous in dangerous_paths:
-        if path_str.startswith(dangerous):
-            raise ValidationError(f"Cannot write to system directory: {dangerous}")
+    _check_output_path(output_path)

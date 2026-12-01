@@ -21,7 +21,7 @@ def register_generate_image_tool(server: FastMCP):
     @server.tool(
         annotations={
             "title": "Generate or edit images (Multi-Model: Flash & Pro)",
-            "readOnlyHint": True,
+            "readOnlyHint": False,
             "openWorldHint": True,
         }
     )
@@ -132,6 +132,8 @@ def register_generate_image_tool(server: FastMCP):
                 description="Output path for generated image(s). "
                 "If a file path with extension (e.g., '/path/image.png'), saves directly to that path. "
                 "If a directory path (e.g., '/path/to/dir/'), uses default filename in that directory. "
+                "Any other path is rejected: a file path must end with .png, .jpg, .jpeg, .webp "
+                "or .gif, and a new directory must end with '/'. "
                 "If None, uses IMAGE_OUTPUT_DIR environment variable or ~/nanobanana-images."
             ),
         ] = None,

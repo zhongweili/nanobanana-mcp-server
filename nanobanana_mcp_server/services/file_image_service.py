@@ -13,6 +13,7 @@ import io
 
 from fastmcp.utilities.types import Image as MCPImage
 from .gemini_client import GeminiClient
+from ..core.exceptions import ValidationError
 from ..utils.image_utils import validate_image_format
 from ..config.settings import GeminiConfig, ServerConfig
 from ..core.progress_tracker import ProgressContext
@@ -233,7 +234,8 @@ class FileImageService:
                 progress.update(10, "Validating input image...")
 
                 # Validate and prepare image
-                validate_image_format(mime_type)
+                if not validate_image_format(mime_type):
+                    raise ValidationError(f"Unsupported image format: {mime_type}")
 
                 progress.update(20, "Preparing edit request...")
 

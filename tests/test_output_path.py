@@ -101,12 +101,13 @@ class TestResolveOutputPath:
             assert result.endswith("gen.png")
             assert Path(result).parent.exists()
 
-    def test_ambiguous_path_no_extension(self):
-        """Path without extension treated as file path."""
+    def test_ambiguous_path_no_extension_rejected(self):
+        """Path without extension that is not a directory is rejected, not written."""
         with TemporaryDirectory() as tmpdir:
             output = os.path.join(tmpdir, "myimage")
-            result = resolve_output_path(output, "/default", "gen.png")
-            assert result.endswith("myimage")  # Used as-is
+            with pytest.raises(ValidationError, match="image extension"):
+                resolve_output_path(output, "/default", "gen.png")
+            assert not os.path.exists(output)
 
     def test_creates_parent_directories(self):
         """Parent directories are created automatically."""
@@ -158,12 +159,12 @@ class TestResolveOutputPath:
             assert result1.endswith("gen_1.png")
             assert result2.endswith("gen_2.png")
 
-    def test_multiple_images_no_extension_ambiguous(self):
-        """Multiple images with ambiguous path appends index."""
+    def test_multiple_images_no_extension_rejected(self):
+        """Multiple images with an extensionless path are rejected too."""
         with TemporaryDirectory() as tmpdir:
             output = os.path.join(tmpdir, "myimage")
-            result = resolve_output_path(output, "/default", "gen.png", image_index=2)
-            assert result.endswith("myimage_2")
+            with pytest.raises(ValidationError):
+                resolve_output_path(output, "/default", "gen.png", image_index=2)
 
 
 class TestValidateOutputPath:
@@ -201,17 +202,9 @@ class TestValidateOutputPath:
             validate_output_path("/bin/image.png")
 
     def test_system_etc_path_raises_error(self):
-        """Path to /etc raises ValidationError on Linux systems."""
-        # Note: On macOS, /etc is a symlink to /private/etc, so the resolved
-        # path won't start with /etc. This test is Linux-specific.
-        import platform
-
-        if platform.system() == "Linux":
-            with pytest.raises(ValidationError, match="system directory"):
-                validate_output_path("/etc/image.png")
-        else:
-            # On macOS/Windows, skip this test
-            pytest.skip("System path validation is platform-specific")
+        """Path to /etc is rejected on every platform, including macOS (/private/etc)."""
+        with pytest.raises(ValidationError, match="system directory"):
+            validate_output_path("/etc/image.png")
 
     def test_system_usr_bin_path_raises_error(self):
         """Path to /usr/bin raises ValidationError."""
@@ -363,6 +356,121 @@ class TestOutputPathEdgeCases:
             output = os.path.join(tmpdir, "photo.JpG")
             result = resolve_output_path(output, "/default", "gen.png")
             assert result.endswith("photo.JpG")
+
+
+
+
+class TestOutputPathBoundaries:
+    """Boundary cases for the 0.4.8 output_path rules.
+
+    The path must end with an image extension or a path separator (or name an
+    existing directory), and the check runs on the real path.
+    """
+
+    def test_no_extension_rejected(self, tmp_path):
+        target = tmp_path / "notes"
+        with pytest.raises(ValidationError, match="image extension"):
+            validate_output_path(str(target))
+
+    def test_non_image_extension_rejected(self, tmp_path):
+        with pytest.raises(ValidationError, match="image extension"):
+            validate_output_path(str(tmp_path / "config.txt"))
+
+    def test_existing_file_without_extension_not_overwritten(self, tmp_path):
+        victim = tmp_path / ".bashrc"
+        victim.write_text("keep me")
+        with pytest.raises(ValidationError):
+            resolve_output_path(str(victim), "/default", "gen.png")
+        assert victim.read_text() == "keep me"
+
+    def test_trailing_separator_means_directory(self, tmp_path):
+        target = str(tmp_path / "new_dir") + os.sep
+        validate_output_path(target)
+        result = resolve_output_path(target, "/default", "gen.png")
+        assert result == str((tmp_path / "new_dir").resolve() / "gen.png")
+        assert (tmp_path / "new_dir").is_dir()
+
+    def test_trailing_separator_wins_over_extension(self, tmp_path):
+        target = str(tmp_path / "shots.png") + "/"
+        result = resolve_output_path(target, "/default", "gen.png")
+        assert result == str((tmp_path / "shots.png").resolve() / "gen.png")
+
+    def test_trailing_separator_on_existing_file_rejected(self, tmp_path):
+        existing = tmp_path / "file.png"
+        existing.write_bytes(b"x")
+        with pytest.raises(ValidationError, match="existing file"):
+            validate_output_path(str(existing) + "/")
+
+    def test_existing_directory_without_separator_accepted(self, tmp_path):
+        validate_output_path(str(tmp_path))
+        result = resolve_output_path(str(tmp_path), "/default", "gen.png")
+        assert result == str(tmp_path.resolve() / "gen.png")
+
+    def test_symlinked_dir_pointing_to_etc_rejected(self, tmp_path):
+        link = tmp_path / "innocent"
+        link.symlink_to("/etc")
+        with pytest.raises(ValidationError, match="system directory"):
+            validate_output_path(str(link / "image.png"))
+        with pytest.raises(ValidationError, match="system directory"):
+            resolve_output_path(str(link) + "/", "/default", "gen.png")
+
+    def test_symlinked_png_pointing_to_non_image_rejected(self, tmp_path):
+        """An image-named symlink to a non-image file is judged by its real path."""
+        real = tmp_path / "secrets.txt"
+        real.write_text("keep me")
+        link = tmp_path / "out.png"
+        link.symlink_to(real)
+        with pytest.raises(ValidationError, match="image extension"):
+            resolve_output_path(str(link), "/default", "gen.png")
+        assert real.read_text() == "keep me"
+
+    def test_symlinked_png_pointing_to_system_file_rejected(self, tmp_path):
+        link = tmp_path / "out.png"
+        link.symlink_to("/etc/hosts")
+        with pytest.raises(ValidationError):
+            validate_output_path(str(link))
+
+    def test_dotdot_traversal_into_etc_rejected(self, tmp_path):
+        depth = len(tmp_path.resolve().parts)
+        traversal = str(tmp_path) + "/.." * (depth + 2) + "/etc/image.png"
+        with pytest.raises(ValidationError, match="system directory"):
+            validate_output_path(traversal)
+
+    def test_dotdot_inside_allowed_tree_accepted(self, tmp_path):
+        (tmp_path / "a").mkdir()
+        target = str(tmp_path / "a" / ".." / "b" / "img.png")
+        result = resolve_output_path(target, "/default", "gen.png")
+        assert result == str(tmp_path.resolve() / "b" / "img.png")
+
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "/System/Library/image.png",
+            "/private/etc/image.png",
+            "/private/var/log/image.png",
+            "/var/log/image.png",
+            "/usr/sbin/image.png",
+            "/sbin/image.png",
+            "/dev/image.png",
+        ],
+    )
+    def test_system_directories_rejected(self, path):
+        """Rejected on every platform, whether or not the directory exists."""
+        with pytest.raises(ValidationError, match="system directory"):
+            validate_output_path(path)
+
+    @pytest.mark.parametrize("path", ["/ETC/image.png", "/system/Library/image.png"])
+    def test_system_directory_check_ignores_case(self, path):
+        """macOS filesystems are case-insensitive, so /SYSTEM is /System."""
+        with pytest.raises(ValidationError, match="system directory"):
+            validate_output_path(path)
+
+    @pytest.mark.parametrize(
+        "path", ["/etcetera/image.png", "/binaries/image.png", "/Systems/image.png"]
+    )
+    def test_system_directory_check_matches_whole_components(self, path):
+        """/etcetera is not /etc. Paths are only validated, never created here."""
+        validate_output_path(path)
 
 
 # Mark all tests as unit tests

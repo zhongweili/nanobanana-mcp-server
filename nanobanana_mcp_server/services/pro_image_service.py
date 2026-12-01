@@ -12,7 +12,7 @@ from fastmcp.utilities.types import Image as MCPImage
 from PIL import Image as PILImage
 
 from ..config.settings import MediaResolution, NanoBanana2Config, ProImageConfig, ThinkingLevel
-from ..core.exceptions import ImageProcessingError
+from ..core.exceptions import ImageProcessingError, ValidationError
 from ..core.progress_tracker import ProgressContext
 from ..utils.image_utils import create_thumbnail, validate_image_format
 from ..utils.validation_utils import resolve_output_path, validate_aspect_ratio_string
@@ -28,10 +28,21 @@ class ProImageService:
         gemini_client: GeminiClient,
         config: ProImageConfig,
         storage_service: ImageStorageService | None = None,
+        output_dir: str | None = None,
     ):
+        """
+        Args:
+            gemini_client: Client bound to this service's model.
+            config: Pro or NB2 model configuration.
+            storage_service: Legacy temporary storage, used only when neither
+                ``output_path`` nor ``output_dir`` is set.
+            output_dir: Directory for images saved without an ``output_path``
+                (``IMAGE_OUTPUT_DIR``). Images written here are never expired.
+        """
         self.gemini_client = gemini_client
         self.config = config
         self.storage_service = storage_service
+        self.output_dir = output_dir
         self.logger = logging.getLogger(__name__)
         self._tier_label = "nb2" if isinstance(config, NanoBanana2Config) else "pro"
 
@@ -187,19 +198,18 @@ class ProImageService:
                             "negative_prompt": negative_prompt,
                         }
 
-                        # Storage handling - custom output_path takes precedence
-                        if output_path:
-                            # Save directly to specified output path
+                        # Save to output_path when given, otherwise to IMAGE_OUTPUT_DIR
+                        if output_path or self.output_dir:
                             timestamp = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
                             image_hash = hashlib.md5(
                                 image_bytes, usedforsecurity=False
                             ).hexdigest()[:8]
-                            default_filename = f"pro_{timestamp}_{i + 1}_{j + 1}_{image_hash}.{self.config.default_image_format}"
+                            default_filename = f"{self._tier_label}_{timestamp}_{i + 1}_{j + 1}_{image_hash}.{self.config.default_image_format}"
                             overall_index = (i * len(images)) + j + 1
 
                             full_path = resolve_output_path(
                                 output_path=output_path,
-                                default_dir=os.path.dirname(output_path) or ".",
+                                default_dir=self.output_dir or ".",
                                 default_filename=default_filename,
                                 image_index=overall_index,
                             )
@@ -244,7 +254,7 @@ class ProImageService:
                                     "width": width,
                                     "height": height,
                                     "is_stored": True,
-                                    "output_path_used": True,
+                                    "output_path_used": bool(output_path),
                                 }
                             )
 
@@ -354,7 +364,8 @@ class ProImageService:
                 source_mime_type = (
                     (file_data_part.get("file_data") or {}).get("mime_type") or source_mime_type
                 )
-            validate_image_format(source_mime_type)
+            if not source_mime_type or not validate_image_format(source_mime_type):
+                raise ValidationError(f"Unsupported image format: {source_mime_type}")
 
             progress.update(20, "Preparing edit request...")
 
@@ -415,7 +426,7 @@ class ProImageService:
                     "edit_index": edit_index,
                 }
 
-                if output_path:
+                if output_path or self.output_dir:
                     timestamp = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
                     image_hash = hashlib.md5(image_bytes, usedforsecurity=False).hexdigest()[:8]
                     default_filename = (
@@ -424,7 +435,7 @@ class ProImageService:
 
                     full_path = resolve_output_path(
                         output_path=output_path,
-                        default_dir=os.path.dirname(output_path) or ".",
+                        default_dir=self.output_dir or ".",
                         default_filename=default_filename,
                         image_index=edit_index,
                     )
@@ -458,7 +469,7 @@ class ProImageService:
                             "width": width,
                             "height": height,
                             "is_stored": True,
-                            "output_path_used": True,
+                            "output_path_used": bool(output_path),
                         }
                     )
 

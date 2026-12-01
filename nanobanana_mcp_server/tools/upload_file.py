@@ -13,6 +13,7 @@ def register_upload_file_tool(server: FastMCP):
         annotations={
             "title": "Upload file to Gemini Files API",
             "readOnlyHint": False,
+            "destructiveHint": False,
             "openWorldHint": True,
         }
     )

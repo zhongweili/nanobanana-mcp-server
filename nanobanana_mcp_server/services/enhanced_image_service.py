@@ -20,6 +20,7 @@ from PIL import Image as PILImage
 
 from ..config.constants import TEMP_FILE_SUFFIX, THUMBNAIL_SIZE
 from ..config.settings import GeminiConfig
+from ..core.exceptions import ValidationError
 from ..utils.image_utils import create_thumbnail, validate_image_format
 from ..utils.validation_utils import resolve_output_path, validate_input_image_path
 from .files_api_service import FilesAPIService
@@ -279,7 +280,8 @@ class EnhancedImageService:
                 mime_type = "image/png"
 
             # Validate image format
-            validate_image_format(mime_type)
+            if not validate_image_format(mime_type):
+                raise ValidationError(f"Unsupported image format: {mime_type}")
 
             # Convert to base64 for Gemini API (only internally, not in tool interface)
             base_image_b64 = base64.b64encode(image_bytes).decode("utf-8")
