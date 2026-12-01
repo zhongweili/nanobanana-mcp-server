@@ -37,7 +37,7 @@ from .core.exceptions import (
 )
 from .models import ModelStatusBook
 from .store import PathEscapeError
-from .utils.image_utils import create_thumbnail, validate_image_format
+from .utils.image_utils import create_thumbnail, thumbnail_bytes, validate_image_format
 from .utils.validation_utils import resolve_output_path, validate_aspect_ratio_string
 
 if TYPE_CHECKING:
@@ -610,10 +610,17 @@ class ImageEngine:
         else:
             _write_atomic(full_path, data)
 
-        thumb_path: str | None = f"{os.path.splitext(full_path)[0]}_thumb.jpeg"
+        thumb_path: str | None = None
         try:
-            create_thumbnail(full_path, str(thumb_path), size=THUMBNAIL_SIZE)
-            preview = MCPImage(data=Path(str(thumb_path)).read_bytes(), format="jpeg")
+            if output_path:
+                # The caller's directory gets only the image itself: no sibling
+                # ``_thumb.jpeg`` that could overwrite a file or follow a symlink.
+                preview = MCPImage(data=thumbnail_bytes(data, size=THUMBNAIL_SIZE),
+                                   format="jpeg")
+            else:
+                thumb_path = f"{os.path.splitext(full_path)[0]}_thumb.jpeg"
+                create_thumbnail(full_path, thumb_path, size=THUMBNAIL_SIZE)
+                preview = MCPImage(data=Path(thumb_path).read_bytes(), format="jpeg")
         except (ImageProcessingError, OSError) as e:
             logger.warning(f"Thumbnail creation failed, using full image: {e}")
             thumb_path = None

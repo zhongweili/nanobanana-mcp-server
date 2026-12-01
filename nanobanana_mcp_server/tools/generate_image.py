@@ -147,7 +147,7 @@ def register_generate_image_tool(
     if not TYPE_CHECKING:  # the type checker sees the module-level ``str`` alias
         TierName = _tier_literal(tiers)  # noqa: N806
     local = profile == LOCAL
-    decorator = server.tool(description=describe(local), annotations=ANNOTATIONS,
+    decorator = server.tool(name="generate_image", description=describe(local), annotations=ANNOTATIONS,
                             output_schema=output_schema(local))
     prompt_field = Field(description="What the image should show: subject, composition, "
                          "style, lighting, and any text to render.",
@@ -193,7 +193,7 @@ def register_generate_image_tool(
     else:
 
         @decorator
-        async def generate_image(
+        async def generate_image_remote(
             prompt: Annotated[str, prompt_field],
             n: Annotated[int, n_field] = 1,
             model_tier: Annotated[TierName, tier_field()] = "auto",

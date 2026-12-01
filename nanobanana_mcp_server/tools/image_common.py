@@ -260,8 +260,11 @@ def _original_bytes(services: AppServices, meta: dict[str, Any]) -> tuple[bytes,
         if found is not None:
             return found
     path = meta.get("full_path")
+    if not path:
+        return None
+    mime = meta.get("mime_type") or meta.get("result_mime_type") or "image/png"
     try:
-        return Path(path).read_bytes(), meta.get("mime_type") or "image/png"
+        return Path(path).read_bytes(), mime
     except (OSError, TypeError):
         return None
 
@@ -287,13 +290,15 @@ def _preview_blocks(services: AppServices, metas: list[dict[str, Any]], preview:
     if preview == "none":
         return []
     if preview == "full":
-        limit = services.server_config.full_preview_max_bytes or FULL_PREVIEW_LIMIT[
-            "local" if local else "remote"]
+        configured = services.server_config.full_preview_max_bytes
+        limit = (configured if configured is not None
+                 else FULL_PREVIEW_LIMIT["local" if local else "remote"])
         originals = [_original_bytes(services, m) for m in metas]
-        total = sum(len(o[0]) for o in originals if o)
-        if total <= limit and all(originals):
+        present = [o for o in originals if o is not None]
+        total = sum(len(data) for data, _ in present)
+        if total <= limit and len(present) == len(originals):
             return [ImageContent(type="image", data=base64.b64encode(data).decode(),
-                                 mimeType=mime) for data, mime in originals if data]
+                                 mime_type=mime) for data, mime in present if data]
         warnings.append(
             f"preview='full' would inline {total} bytes (limit {limit}); "
             "thumbnails were inlined instead. Read the originals from the resource links."
@@ -303,7 +308,7 @@ def _preview_blocks(services: AppServices, metas: list[dict[str, Any]], preview:
         thumb = _thumbnail(services, meta)
         if thumb is not None:
             blocks.append(ImageContent(type="image", data=base64.b64encode(thumb).decode(),
-                                       mimeType="image/jpeg"))
+                                       mime_type="image/jpeg"))
     return blocks
 
 
@@ -355,7 +360,7 @@ def build_result(
     for obj in images:
         if obj.get("uri"):
             content.append(ResourceLink(type="resource_link", uri=obj["uri"],
-                                        name=obj["image_id"], mimeType=obj["mime_type"],
+                                        name=obj["image_id"], mime_type=obj["mime_type"],
                                         size=obj.get("size_bytes")))
     content.extend(previews)
 

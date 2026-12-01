@@ -126,7 +126,7 @@ def register_edit_image_tool(
     if not TYPE_CHECKING:
         TierName = _tier_literal(tiers)  # noqa: N806
     local = profile == LOCAL
-    decorator = server.tool(description=describe(local), annotations=ANNOTATIONS,
+    decorator = server.tool(name="edit_image", description=describe(local), annotations=ANNOTATIONS,
                             output_schema=output_schema(local))
     image_field = Field(description=f"The image to edit: {source_help(local)}.", min_length=1)
     instr_field = Field(description="What to change, e.g. 'make the sky stormy'.",
@@ -169,7 +169,7 @@ def register_edit_image_tool(
     else:
 
         @decorator
-        async def edit_image(
+        async def edit_image_remote(
             image: Annotated[str, image_field],
             instruction: Annotated[str, instr_field],
             reference_images: Annotated[list[str], ref_field] = [],  # noqa: B006

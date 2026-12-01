@@ -1,8 +1,10 @@
-from typing import Tuple, Optional
 import base64
-from PIL import Image
 from io import BytesIO
 import logging
+from typing import Any
+
+from PIL import Image
+
 from ..config.constants import SUPPORTED_IMAGE_TYPES
 from ..core.exceptions import ImageProcessingError, ValidationError
 
@@ -14,7 +16,7 @@ def validate_image_format(mime_type: str | None) -> bool:
     return mime_type.lower() in SUPPORTED_IMAGE_TYPES
 
 
-def get_image_dimensions(image_b64: str) -> Tuple[int, int]:
+def get_image_dimensions(image_b64: str) -> tuple[int, int]:
     """Get image dimensions from base64 data."""
     try:
         image_data = base64.b64decode(image_b64)
@@ -22,7 +24,7 @@ def get_image_dimensions(image_b64: str) -> Tuple[int, int]:
         return image.size
     except Exception as e:
         logging.error(f"Failed to get image dimensions: {e}")
-        raise ValidationError(f"Invalid image data: {e}")
+        raise ValidationError(f"Invalid image data: {e}") from e
 
 
 def get_image_info(image_b64: str) -> dict:
@@ -44,7 +46,7 @@ def get_image_info(image_b64: str) -> dict:
         }
     except Exception as e:
         logging.error(f"Failed to get image info: {e}")
-        raise ValidationError(f"Invalid image data: {e}")
+        raise ValidationError(f"Invalid image data: {e}") from e
 
 
 def optimize_image_size(image_b64: str, max_size: int = 20 * 1024 * 1024) -> str:
@@ -86,14 +88,14 @@ def optimize_image_size(image_b64: str, max_size: int = 20 * 1024 * 1024) -> str
 
     except Exception as e:
         logging.error(f"Failed to optimize image size: {e}")
-        raise ImageProcessingError(f"Image optimization failed: {e}")
+        raise ImageProcessingError(f"Image optimization failed: {e}") from e
 
 
 def convert_image_format(image_b64: str, target_format: str = "PNG") -> str:
     """Convert image to specified format."""
     try:
         image_data = base64.b64decode(image_b64)
-        image = Image.open(BytesIO(image_data))
+        image: Image.Image = Image.open(BytesIO(image_data))
 
         # Handle transparency for JPEG conversion
         if target_format.upper() == "JPEG" and image.mode in ("RGBA", "LA"):
@@ -113,7 +115,14 @@ def convert_image_format(image_b64: str, target_format: str = "PNG") -> str:
 
     except Exception as e:
         logging.error(f"Failed to convert image format: {e}")
-        raise ImageProcessingError(f"Image format conversion failed: {e}")
+        raise ImageProcessingError(f"Image format conversion failed: {e}") from e
+
+
+def thumbnail_bytes(data: bytes, size: int = 256) -> bytes:
+    """The same JPEG thumbnail as ``create_thumbnail``, built in memory (nothing written)."""
+    buf = BytesIO()
+    _write_thumbnail(BytesIO(data), buf, size, label="<memory>")
+    return buf.getvalue()
 
 
 def create_thumbnail(source_path: str, thumb_path: str, size: int = 256) -> None:
@@ -125,8 +134,13 @@ def create_thumbnail(source_path: str, thumb_path: str, size: int = 256) -> None
         thumb_path: Path where thumbnail should be saved
         size: Maximum thumbnail size (maintains aspect ratio)
     """
+    _write_thumbnail(source_path, thumb_path, size, label=f"{source_path} -> {thumb_path}")
+
+
+def _write_thumbnail(source: Any, target: Any, size: int, *, label: str) -> None:
     try:
-        with Image.open(source_path) as image:
+        with Image.open(source) as opened:
+            image: Image.Image = opened
             # Create thumbnail maintaining aspect ratio
             image.thumbnail((size, size), Image.Resampling.LANCZOS)
 
@@ -142,14 +156,14 @@ def create_thumbnail(source_path: str, thumb_path: str, size: int = 256) -> None
                 image = rgb_image
 
             # Save as JPEG for smaller file size
-            image.save(thumb_path, format="JPEG", quality=85, optimize=True)
+            image.save(target, format="JPEG", quality=85, optimize=True)
 
     except Exception as e:
-        logging.error(f"Failed to create thumbnail {source_path} -> {thumb_path}: {e}")
-        raise ImageProcessingError(f"Thumbnail creation failed: {e}")
+        logging.error(f"Failed to create thumbnail {label}: {e}")
+        raise ImageProcessingError(f"Thumbnail creation failed: {e}") from e
 
 
-def create_thumbnail_base64(image_b64: str, size: Tuple[int, int] = (256, 256)) -> str:
+def create_thumbnail_base64(image_b64: str, size: tuple[int, int] = (256, 256)) -> str:
     """Create a thumbnail from base64 image data."""
     try:
         image_data = base64.b64decode(image_b64)
@@ -167,7 +181,7 @@ def create_thumbnail_base64(image_b64: str, size: Tuple[int, int] = (256, 256)) 
 
     except Exception as e:
         logging.error(f"Failed to create thumbnail: {e}")
-        raise ImageProcessingError(f"Thumbnail creation failed: {e}")
+        raise ImageProcessingError(f"Thumbnail creation failed: {e}") from e
 
 
 def estimate_compression_ratio(original_b64: str, compressed_b64: str) -> float:
@@ -197,7 +211,7 @@ def validate_image_content(image_b64: str, mime_type: str) -> bool:
             "GIF": ["image/gif"],
         }
 
-        expected_mimes = format_mapping.get(image.format, [])
+        expected_mimes = format_mapping.get(image.format or "", [])
         return mime_type.lower() in expected_mimes
 
     except Exception as e:
@@ -205,7 +219,7 @@ def validate_image_content(image_b64: str, mime_type: str) -> bool:
         return False
 
 
-def detect_image_type(image_b64: str) -> Optional[str]:
+def detect_image_type(image_b64: str) -> str | None:
     """Detect the actual image type from base64 data."""
     try:
         image_data = base64.b64decode(image_b64)
@@ -219,7 +233,7 @@ def detect_image_type(image_b64: str) -> Optional[str]:
             "GIF": "image/gif",
         }
 
-        return format_mapping.get(image.format)
+        return format_mapping.get(image.format or "")
 
     except Exception as e:
         logging.error(f"Failed to detect image type: {e}")

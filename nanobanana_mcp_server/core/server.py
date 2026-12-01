@@ -1,6 +1,6 @@
 import contextlib
 import logging
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, cast
 
 from fastmcp import FastMCP
 from mcp.server.caching import CacheHint, validate_cache_hints
@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
     from ..models import ModelRegistry
     from ..services import AppServices
+    from ..tools.image_common import Preview
 
 # SEP-2549 cache hints, for list/discovery results only. Those depend only on
 # deployment config, so every caller may share them for five minutes.
@@ -119,11 +120,14 @@ class NanoBananaMCP:
         tiers = self.registry.tier_names()
         # The profile fixes the schema (design 3.5/6.6): output_path and file paths
         # exist only in the local profile; the preview default follows NANOBANANA_PREVIEW.
-        surface = {"profile": self.config.profile, "preview_default": self.config.preview_default}
+        profile = self.config.profile
+        preview_default = cast("Preview", self.config.preview_default)
         registrations: dict[str, Callable[[FastMCP], None]] = {
-            "edit_image": lambda server: register_edit_image_tool(server, tiers, **surface),
+            "edit_image": lambda server: register_edit_image_tool(
+                server, tiers, profile=profile, preview_default=preview_default
+            ),
             "generate_image": lambda server: register_generate_image_tool(
-                server, tiers, **surface
+                server, tiers, profile=profile, preview_default=preview_default
             ),
             "list_models": register_list_models_tool,
             "maintenance": register_maintenance_tool,
@@ -133,7 +137,7 @@ class NanoBananaMCP:
         for name in sorted(registrations):
             registrations[name](self.server)
 
-    def _register_resources(self):
+    def _register_resources(self) -> None:
         """Register all resources with the server."""
         from ..resources.file_metadata import register_file_metadata_resource
         from ..resources.image_handles import register_image_resources
@@ -147,7 +151,7 @@ class NanoBananaMCP:
         register_image_resources(self.server)
         register_models_resource(self.server)
 
-    def _register_prompts(self):
+    def _register_prompts(self) -> None:
         """Register all prompts with the server."""
         from ..prompts.design import register_design_prompts
         from ..prompts.editing import register_editing_prompts
@@ -157,7 +161,7 @@ class NanoBananaMCP:
         register_design_prompts(self.server)
         register_editing_prompts(self.server)
 
-    def run(self):
+    def run(self) -> None:
         """Start the server."""
         if self.config.transport == "http":
             self.server.run(transport="http", host=self.config.host, port=self.config.port)

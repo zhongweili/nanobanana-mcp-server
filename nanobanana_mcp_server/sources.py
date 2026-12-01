@@ -133,7 +133,8 @@ class SourcePolicy:
         for root in self._roots:
             if not real.is_relative_to(root):
                 continue
-            if root == self._home:
+            # Case-insensitive: on macOS ``/Users/ME`` and ``/Users/me`` are one directory.
+            if str(root).casefold() == str(self._home).casefold():
                 rel = real.relative_to(root).parts
                 if rel and rel[0].startswith("."):
                     continue
@@ -141,12 +142,21 @@ class SourcePolicy:
         return False
 
     def check_output_path(self, output_path: str) -> None:
-        """Write rule (design 6.5): the real target must be inside the allowed directories."""
+        """Write rule (design 6.5): an absolute or ``~`` path without ``..`` whose real
+        target is inside the allowed directories."""
+        expanded = os.path.expanduser(output_path)
+        if ".." in Path(expanded).parts:
+            raise _fail("source_not_allowed", "output_path must not contain '..'.",
+                        output_path=output_path)
+        if not os.path.isabs(expanded):
+            raise _fail("source_not_allowed",
+                        "output_path must be an absolute path or one starting with '~'.",
+                        output_path=output_path)
         try:
-            real = Path(os.path.realpath(os.path.expanduser(output_path)))
+            real = Path(os.path.realpath(expanded))
         except (OSError, ValueError) as e:
             raise _fail("invalid_argument", f"output_path cannot be resolved: {e}") from None
-        if not real.is_absolute() or not self.is_allowed(real):
+        if not self.is_allowed(real):
             raise _fail(
                 "source_not_allowed",
                 "output_path is outside the allowed directories (NANOBANANA_ALLOWED_DIRS).",
@@ -193,6 +203,9 @@ def check_image_bytes(data: bytes, policy: SourcePolicy, label: str) -> str:
             im.verify()
     except ToolCallError:
         raise
+    except PILImage.DecompressionBombError:
+        raise _fail("input_too_large", f"{label} has too many pixels; the limit is "
+                    f"{policy.max_pixels} pixels.", max_pixels=policy.max_pixels) from None
     except Exception:
         raise _fail("invalid_argument", f"{label} is not a readable image.") from None
     mime = _FORMATS.get(fmt)
@@ -263,7 +276,11 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
 
     def connect(self) -> None:
         sock = socket.create_connection((self._pinned_ip, self.port), self.timeout)
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)  # type: ignore[attr-defined]
+        try:
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)  # type: ignore[attr-defined]
+        except BaseException:
+            sock.close()  # a failed handshake must not leak the TCP socket
+            raise
 
 
 def _resolve(host: str, port: int) -> list[str]:
@@ -275,15 +292,48 @@ def _connect(ip: str, host: str, port: int, timeout: float) -> _Connection:
     return _PinnedHTTPSConnection(ip, host, port, timeout)
 
 
+# IPv6 prefixes whose low 32 bits carry an IPv4 address that the network may reach:
+# RFC 6052 well-known NAT64, RFC 2765 SIIT (``::ffff:0:a.b.c.d``) and the deprecated
+# IPv4-compatible form (``::a.b.c.d``). The embedded IPv4 decides.
+_EMBEDS_IPV4_LOW32: Final = (
+    ipaddress.IPv6Network("64:ff9b::/96"),
+    ipaddress.IPv6Network("::ffff:0:0:0/96"),
+    ipaddress.IPv6Network("::/96"),
+)
+# IPv6 transition prefixes refused outright: RFC 8215 local-use NAT64 (the IPv4 sits
+# at a prefix-length-dependent offset) and Teredo (the client address is obfuscated).
+_REFUSED_V6: Final = (
+    ipaddress.IPv6Network("64:ff9b:1::/48"),
+    ipaddress.IPv6Network("2001::/32"),
+)
+_ISATAP_IIDS: Final = frozenset({0x00005EFE, 0x02005EFE})
+
+
 def is_public_address(ip_text: str) -> bool:
     """Only globally routable unicast addresses; no loopback, private, link-local,
-    multicast, reserved or cloud metadata addresses (IPv4-mapped IPv6 unwrapped)."""
+    multicast, reserved or cloud metadata addresses. IPv6 forms that carry an IPv4
+    address (mapped, NAT64, SIIT, IPv4-compatible, 6to4) are judged by that IPv4
+    address, ISATAP by both; local-use NAT64 and Teredo are refused."""
     try:
         ip = ipaddress.ip_address(ip_text.split("%", 1)[0])
     except ValueError:
         return False
-    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-        ip = ip.ipv4_mapped
+    if isinstance(ip, ipaddress.IPv6Address):
+        if any(ip in net for net in _REFUSED_V6):
+            return False
+        low32 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF)
+        if ip.ipv4_mapped is not None:
+            return _is_public(ip.ipv4_mapped)
+        if any(ip in net for net in _EMBEDS_IPV4_LOW32):
+            return _is_public(low32)
+        if ip.sixtofour is not None:
+            return _is_public(ip.sixtofour)
+        if (int(ip) >> 32) & 0xFFFFFFFF in _ISATAP_IIDS:
+            return _is_public(ip) and _is_public(low32)
+    return _is_public(ip)
+
+
+def _is_public(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
     if str(ip) in _METADATA_HOSTS:
         return False
     return bool(ip.is_global) and not ip.is_multicast
@@ -299,10 +349,20 @@ class HttpsFetcher:
 
     def fetch(self, url: str, policy: SourcePolicy) -> bytes:
         parts = urlsplit(url.strip())
-        if parts.scheme.lower() != "https" or not parts.hostname or parts.username:
-            raise _fail("source_not_allowed", "Only plain https:// addresses are accepted.")
+        if (parts.scheme.lower() != "https" or not parts.hostname
+                or parts.username is not None or parts.password is not None
+                or "@" in parts.netloc):
+            # Never echo the address: it may carry a secret.
+            raise _fail("source_not_allowed", "Only plain https:// addresses (no user name "
+                        "or password) are accepted.")
         host = parts.hostname
-        port = parts.port or 443
+        try:
+            explicit_port = parts.port
+        except ValueError:
+            explicit_port = -1
+        if explicit_port is not None and not 1 <= explicit_port <= 65535:
+            raise _fail("invalid_argument", "The https address has an invalid port.", host=host)
+        port = explicit_port or 443
         try:
             addresses = list(self.resolve(host, port))
         except (OSError, UnicodeError):
@@ -314,14 +374,18 @@ class HttpsFetcher:
         target = parts.path or "/"
         if parts.query:
             target += f"?{parts.query}"
+        host_header = f"[{host}]" if ":" in host else host
+        if port != 443:
+            host_header += f":{port}"
         deadline = self.clock() + policy.https_timeout
         conn = self.connect(addresses[0], host, port, policy.https_timeout)
         try:
             conn.request("GET", target, headers={
-                "Host": host if port == 443 else f"{host}:{port}",
+                "Host": host_header,
                 "User-Agent": "nanobanana-mcp-server",
                 "Accept": "image/*",
             })
+            self._shrink_timeout(conn, deadline, policy)
             resp = conn.getresponse()
             status = int(resp.status)
             if 300 <= status < 400:
@@ -337,9 +401,7 @@ class HttpsFetcher:
             chunks: list[bytes] = []
             total = 0
             while True:
-                if self.clock() > deadline:
-                    raise _fail("input_too_large", "Download exceeded the time limit.",
-                                timeout_s=policy.https_timeout)
+                self._shrink_timeout(conn, deadline, policy)
                 chunk = resp.read(min(1 << 16, policy.max_bytes + 1 - total))
                 if not chunk:
                     break
@@ -356,6 +418,17 @@ class HttpsFetcher:
             raise _fail("invalid_argument", "The image could not be downloaded.", host=host) from None
         finally:
             conn.close()
+
+    def _shrink_timeout(self, conn: _Connection, deadline: float, policy: SourcePolicy) -> None:
+        """Fail once the overall time limit has passed; otherwise let the next socket
+        operation wait no longer than the time that is left."""
+        remaining = deadline - self.clock()
+        if remaining <= 0:
+            raise _fail("input_too_large", "Download exceeded the time limit.",
+                        timeout_s=policy.https_timeout)
+        sock = getattr(conn, "sock", None)
+        if sock is not None:
+            sock.settimeout(remaining)
 
 
 # --- resolver ----------------------------------------------------------------------------

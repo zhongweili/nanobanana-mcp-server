@@ -3,7 +3,9 @@ HTTPS is exercised with an injected resolver and connection, never a socket."""
 
 from __future__ import annotations
 
+import hashlib
 import io
+import itertools
 import os
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
@@ -521,3 +523,262 @@ def test_output_path_must_be_inside_the_allowed_dirs(tmp_path: Path, allowed: Pa
 def test_check_image_bytes_reports_the_mime_type() -> None:
     policy = SourcePolicy()
     assert check_image_bytes(png_bytes(), policy, "x") == "image/png"
+
+
+# --- R-T-P11-007 R2: IPv6 transition forms (P1-2) -----------------------------------------------
+
+
+@pytest.mark.parametrize("ip", [
+    "64:ff9b::169.254.169.254",       # well-known NAT64 -> cloud metadata
+    "64:ff9b::127.0.0.1",             # NAT64 -> loopback
+    "64:ff9b::10.0.0.1",              # NAT64 -> private
+    "64:ff9b::192.168.1.1",
+    "64:ff9b::100.100.100.200",       # NAT64 -> Alibaba metadata
+    "::ffff:0:127.0.0.1",             # SIIT -> loopback
+    "::ffff:0:169.254.169.254",       # SIIT -> metadata
+    "::ffff:169.254.169.254",         # IPv4-mapped -> metadata
+    "::127.0.0.1",                    # IPv4-compatible -> loopback
+    "::10.0.0.1",                     # IPv4-compatible -> private
+    "::",                             # unspecified
+    "64:ff9b:1::8.8.8.8",             # local-use NAT64 is refused outright
+    "64:ff9b:1:abcd::1",
+    "2002:7f00:1::1",                 # 6to4 of 127.0.0.1
+    "2002:a9fe:a9fe::1",              # 6to4 of 169.254.169.254
+    "2001:0:4136:e378:8000:63bf:3fff:fdd2",  # Teredo is refused
+    "2001::1",
+    "::5efe:127.0.0.1",               # ISATAP interface id carrying loopback
+    "2606:4700::5efe:a9fe:a9fe",      # ISATAP on a global prefix carrying metadata
+    "fe80::5efe:8.8.8.8",             # ISATAP on a link-local prefix
+])
+def test_ipv6_forms_carrying_internal_ipv4_are_not_public(ip: str) -> None:
+    assert not is_public_address(ip), ip
+
+
+@pytest.mark.parametrize("ip", [
+    "8.8.8.8", "2606:4700::1111", "2001:4860:4860::8888", "64:ff9b::8.8.8.8",
+    "::ffff:8.8.8.8", "::ffff:0:8.8.8.8", "2606:4700::5efe:8.8.8.8",
+    "2002:808:808::1",  # 6to4 is judged by its IPv4 (8.8.8.8)
+])
+def test_public_addresses_still_pass(ip: str) -> None:
+    assert is_public_address(ip), ip
+
+
+@pytest.mark.parametrize("ip", ["64:ff9b::169.254.169.254", "64:ff9b::10.0.0.1",
+                                "::ffff:0:127.0.0.1", "2001:0:4136:e378:8000:63bf:3fff:fdd2"])
+def test_https_to_nat64_or_siit_internal_is_rejected_before_connecting(
+    store, allowed: Path, ip: str
+) -> None:
+    r, conns, _ = https_resolver(store, allowed, addresses=(ip,))
+    with pytest.raises(ToolCallError) as e:
+        r.resolve("https://sneaky.example/a.png")
+    assert code_of(e) == "source_not_allowed" and conns == []
+
+
+# --- R-T-P11-007 R2: output_path literal rules (P2-1) ----------------------------------------
+
+
+@pytest.mark.parametrize("bad", ["relative.png", "./relative.png", "sub/out.png",
+                                 "{allowed}/sub/../out.png", "{allowed}/../work/out.png",
+                                 "~/../x.png"])
+def test_output_path_rejects_relative_and_dotdot_even_inside_cwd(
+    allowed: Path, monkeypatch, bad: str
+) -> None:
+    (allowed / "sub").mkdir()
+    monkeypatch.chdir(allowed)
+    policy = SourcePolicy(allowed_dirs=(str(allowed),))
+    with pytest.raises(ToolCallError) as e:
+        policy.check_output_path(bad.format(allowed=allowed))
+    assert code_of(e) == "source_not_allowed"
+
+
+def test_output_path_accepts_absolute_and_tilde_inside_allowed(
+    tmp_path: Path, allowed: Path, monkeypatch
+) -> None:
+    monkeypatch.setenv("HOME", str(allowed))
+    monkeypatch.chdir(allowed)
+    policy = SourcePolicy(allowed_dirs=(str(allowed),))
+    policy.check_output_path(str(allowed / "out.png"))
+    policy.check_output_path("~/out.png")
+    policy.check_output_path(str(allowed / "a..b.png"))  # '..' inside a name is fine
+
+
+# --- R-T-P11-007 R2: credentials and ports (P2-2) ---------------------------------------------
+
+
+@pytest.mark.parametrize("url", ["https://:secret@images.example/a.png",
+                                 "https://user@images.example/a.png",
+                                 "https://user:secret@images.example/a.png",
+                                 "https://@images.example/a.png"])
+def test_https_credentials_in_any_form_are_rejected_and_not_echoed(
+    store, allowed: Path, url: str
+) -> None:
+    r, conns, _ = https_resolver(store, allowed)
+    with pytest.raises(ToolCallError) as e:
+        r.resolve(url)
+    assert code_of(e) == "source_not_allowed" and conns == []
+    assert "secret" not in str(e.value) and "secret" not in repr(e.value.details)
+    assert store.find_by_sha256(hashlib.sha256(png_bytes()).hexdigest()) is None
+
+
+@pytest.mark.parametrize("url", ["https://images.example:99999/a.png",
+                                 "https://images.example:abc/a.png",
+                                 "https://images.example:0/a.png",
+                                 "https://images.example:-1/a.png"])
+def test_https_invalid_port_is_invalid_argument(store, allowed: Path, url: str) -> None:
+    r, conns, _ = https_resolver(store, allowed)
+    with pytest.raises(ToolCallError) as e:
+        r.resolve(url)
+    assert code_of(e) == "invalid_argument" and conns == []
+
+
+def test_https_explicit_valid_port_is_used(store, allowed: Path) -> None:
+    r, conns, seen = https_resolver(store, allowed)
+    r.resolve("https://images.example:8443/a.png")
+    assert seen[0][2] == 8443
+    assert conns[0].requests[0][2]["Host"] == "images.example:8443"
+
+
+# --- R-T-P11-007 R2: socket hygiene (P2-3) --------------------------------------------------------
+
+
+class RecordingSock:
+    def __init__(self) -> None:
+        self.timeouts: list[float] = []
+        self.closed = False
+
+    def settimeout(self, value: float) -> None:
+        self.timeouts.append(value)
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def test_tls_handshake_failure_closes_the_tcp_socket(monkeypatch) -> None:
+    import ssl
+
+    from nanobanana_mcp_server import sources
+
+    raw = RecordingSock()
+    monkeypatch.setattr(sources.socket, "create_connection", lambda addr, timeout: raw)
+
+    def fail(sock, server_hostname):
+        raise ssl.SSLError("handshake failed")
+
+    conn = sources._connect("93.184.216.34", "images.example", 443, 5.0)
+    conn._context = SimpleNamespace(wrap_socket=fail)  # type: ignore[attr-defined]
+    with pytest.raises(ssl.SSLError):
+        conn.connect()  # type: ignore[attr-defined]
+    assert raw.closed
+
+
+def test_tls_handshake_success_keeps_the_socket_open(monkeypatch) -> None:
+    from nanobanana_mcp_server import sources
+
+    raw = RecordingSock()
+    monkeypatch.setattr(sources.socket, "create_connection", lambda addr, timeout: raw)
+    conn = sources._connect("93.184.216.34", "images.example", 443, 5.0)
+    conn._context = SimpleNamespace(  # type: ignore[attr-defined]
+        wrap_socket=lambda sock, server_hostname: sock)
+    conn.connect()  # type: ignore[attr-defined]
+    assert not raw.closed and conn.sock is raw  # type: ignore[attr-defined]
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 100.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+class SlowResponse(FakeResponse):
+    """Each read advances the fake clock, like a server trickling bytes."""
+
+    def __init__(self, clock: FakeClock, step: float, body: bytes) -> None:
+        super().__init__(200, body)
+        self.clock, self.step = clock, step
+
+    def read(self, n: int) -> bytes:
+        self.clock.now += self.step
+        return self._body.read(min(n, 16))
+
+
+def _socket_fetcher(response: FakeResponse, clock: FakeClock) -> tuple[HttpsFetcher, list]:
+    conns: list[FakeConnection] = []
+
+    def connect(ip: str, host: str, port: int, timeout: float) -> FakeConnection:
+        conn = FakeConnection(response)
+        conn.sock = RecordingSock()  # type: ignore[attr-defined]
+        conns.append(conn)
+        return conn
+
+    return HttpsFetcher(resolve=lambda h, p: ["93.184.216.34"], connect=connect,
+                        clock=clock), conns
+
+
+def test_socket_timeout_shrinks_to_the_time_left_before_each_read() -> None:
+    clock = FakeClock()
+    body = png_bytes()
+    fetcher, conns = _socket_fetcher(SlowResponse(clock, 1.5, body), clock)
+    policy = SourcePolicy(allow_https=True, https_timeout=10.0)
+    assert fetcher.fetch("https://images.example/a.png", policy) == body
+    timeouts = conns[0].sock.timeouts
+    assert timeouts[0] == pytest.approx(10.0)  # before reading the response head
+    assert all(b <= a for a, b in itertools.pairwise(timeouts))
+    assert timeouts[-1] < 10.0 - 1.5 * 3  # several slow reads later, much less is left
+    assert all(0 < t <= 10.0 for t in timeouts)
+
+
+def test_slow_trickle_stops_at_the_overall_deadline() -> None:
+    clock = FakeClock()
+    fetcher, conns = _socket_fetcher(SlowResponse(clock, 4.0, png_bytes() * 4), clock)
+    policy = SourcePolicy(allow_https=True, https_timeout=10.0)
+    with pytest.raises(ToolCallError) as e:
+        fetcher.fetch("https://images.example/a.png", policy)
+    assert "time limit" in e.value.message and clock.now <= 100.0 + 12.0
+    assert conns[0].closed
+
+
+@pytest.mark.parametrize(("url", "host"), [
+    ("https://[2606:4700::1111]/a.png", "[2606:4700::1111]"),
+    ("https://[2606:4700::1111]:8443/a.png", "[2606:4700::1111]:8443"),
+    ("https://93.184.216.34/a.png", "93.184.216.34"),
+])
+def test_host_header_brackets_ipv6_literals(store, allowed: Path, url: str, host: str) -> None:
+    r, conns, _ = https_resolver(store, allowed, addresses=("2606:4700::1111",))
+    r.resolve(url)
+    assert conns[0].requests[0][2]["Host"] == host
+
+
+# --- R-T-P11-007 R2: P3-1 / P3-2 -------------------------------------------------------------------
+
+
+def test_home_dot_directories_stay_excluded_when_home_is_spelled_in_another_case(
+    tmp_path: Path, monkeypatch
+) -> None:
+    home = tmp_path / "Home"
+    home.mkdir()
+    monkeypatch.setenv("HOME", str(home))
+    policy = SourcePolicy(allowed_dirs=(str(tmp_path / "HOME"),))
+    root = policy._roots[0]
+    assert not policy.is_allowed(root / ".ssh" / "key.png")
+    assert policy.is_allowed(root / "pics" / "a.png")
+
+
+def _png_header(width: int, height: int) -> bytes:
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (struct.pack(">I", len(data)) + kind + data
+                + struct.pack(">I", zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IEND", b"")
+
+
+def test_decompression_bomb_is_input_too_large() -> None:
+    with pytest.raises(ToolCallError) as e:
+        check_image_bytes(_png_header(20000, 20000), SourcePolicy(), "x")
+    assert code_of(e) == "input_too_large"
+    assert e.value.details.get("max_pixels") == SourcePolicy().max_pixels

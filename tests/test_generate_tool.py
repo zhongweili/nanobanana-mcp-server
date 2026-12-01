@@ -452,3 +452,80 @@ def test_server_config_reads_the_new_variables(monkeypatch, tmp_path: Path) -> N
     cfg = ServerConfig.from_env()
     assert (cfg.profile, cfg.preview_default, cfg.allowed_dirs, cfg.allow_https_sources) == (
         "remote", "none", (str(tmp_path),), True)
+
+
+# --- R-T-P11-007 R2 -----------------------------------------------------------------------------
+
+
+async def test_output_path_never_touches_a_symlinked_thumb_name(tmp_path: Path, store) -> None:
+    outside = tmp_path.parent / f"{tmp_path.name}-outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_bytes(b"precious")
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "out_thumb.jpeg").symlink_to(victim)
+    (exports / "keep_thumb.jpeg").write_bytes(b"mine")
+    server, _ = tool_app(tmp_path, store=store)
+    for name in ("out.png", "keep.png"):
+        result = await call(server, {"prompt": "a cube", "output_path": str(exports / name)})
+        assert not result.is_error
+        assert result.content[-1].mime_type == "image/jpeg"  # thumbnail still inlined
+    assert victim.read_bytes() == b"precious"
+    assert (exports / "keep_thumb.jpeg").read_bytes() == b"mine"
+    assert sorted(p.name for p in exports.iterdir()) == [
+        "keep.png", "keep_thumb.jpeg", "out.png", "out_thumb.jpeg"]
+
+
+@pytest.mark.parametrize("bad", ["out.png", "./out.png", "{allowed}/sub/../out.png"])
+async def test_output_path_relative_or_dotdot_is_rejected_from_the_working_dir(
+    tmp_path: Path, store, monkeypatch, bad: str
+) -> None:
+    (tmp_path / "sub").mkdir()
+    monkeypatch.chdir(tmp_path)
+    server, services = tool_app(tmp_path, store=store)
+    err = error_of(await call(server, {"prompt": "x",
+                                       "output_path": bad.format(allowed=tmp_path)}))
+    assert err["code"] == "source_not_allowed"
+    assert not (tmp_path / "out.png").exists()
+    assert models_of(services, ModelTier.NB2).calls == []
+
+
+@pytest.mark.parametrize(("ref", "code"), [
+    ("https://:secret@images.example/a.png", "source_not_allowed"),
+    ("https://images.example:99999/a.png", "invalid_argument"),
+    ("https://images.example:abc/a.png", "invalid_argument"),
+    ("https://images.example:0/a.png", "invalid_argument"),
+])
+async def test_bad_https_references_fail_cleanly_without_echoing_secrets(
+    tmp_path: Path, store, ref: str, code: str
+) -> None:
+    server, services = tool_app(tmp_path, store=store, allow_https_sources=True)
+    result = await call(server, {"prompt": "x", "reference_images": [ref]})
+    assert error_of(result)["code"] == code
+    assert "secret" not in json.dumps([b.model_dump() for b in result.content])
+    assert models_of(services, ModelTier.NB2).calls == []
+
+
+async def test_full_preview_limit_zero_means_zero(tmp_path: Path, store: ImageStore) -> None:
+    server, _ = tool_app(tmp_path, store=store, full_preview_max_bytes=0)
+    result = await call(server, {"prompt": "x", "preview": "full"})
+    assert result.content[-1].mime_type == "image/jpeg"
+    assert "limit 0" in result.structured_content["warnings"][0]
+
+
+def test_original_bytes_without_a_store_falls_back_to_the_result_mime_type(
+    tmp_path: Path
+) -> None:
+    from nanobanana_mcp_server.tools.image_common import _original_bytes
+    from tests._fakes import fake_services
+
+    services = fake_services(tmp_path, store=None)
+    p = tmp_path / "a.webp"
+    p.write_bytes(b"data")
+    assert _original_bytes(services, {"full_path": str(p), "result_mime_type": "image/webp"}) \
+        == (b"data", "image/webp")
+    assert _original_bytes(services, {"full_path": str(p), "mime_type": "image/jpeg",
+                                      "result_mime_type": "image/webp"}) \
+        == (b"data", "image/jpeg")
+    assert _original_bytes(services, {"full_path": None}) is None

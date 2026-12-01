@@ -948,3 +948,76 @@ def test_output_path_without_hard_links_falls_back_to_exclusive_create(
     written = engine_mod._write_new(str(tmp_path / "a.png"), b"new")
     assert written == str(tmp_path / "a-1.png") and Path(written).read_bytes() == b"new"
     assert (tmp_path / "a.png").read_bytes() == b"old"
+
+
+# --- output_path leaves no sibling thumbnail (R-T-P11-007 P1-1) ----------------------------------
+
+
+def _generate_to(tmp_path: Path, out: Path, store: ImageStore | None = None) -> Any:
+    services = fake_services(tmp_path, store=store)
+    return run(services.engine.generate(tier=ModelTier.NB2, prompt="x", output_path=str(out)))
+
+
+def test_output_path_writes_no_thumbnail_file_next_to_the_image(tmp_path: Path) -> None:
+    out = tmp_path / "exports" / "out.png"
+    out.parent.mkdir()
+    result = _generate_to(tmp_path, out)
+    assert sorted(p.name for p in out.parent.iterdir()) == ["out.png"]
+    assert result.metadata[0]["thumb_path"] is None
+    assert result.metadata[0]["full_path"] == str(out)
+
+
+def test_output_path_preview_is_an_in_memory_jpeg_thumbnail(tmp_path: Path) -> None:
+    import io
+
+    from PIL import Image as PILImage
+
+    out = tmp_path / "exports" / "big.png"
+    out.parent.mkdir()
+    services = fake_services(tmp_path, models=FakeModels(
+        default=lambda: image_response(png_bytes((600, 300)))))
+    result = run(services.engine.generate(tier=ModelTier.NB2, prompt="x", output_path=str(out)))
+    preview = result.previews[0]
+    assert preview._mime_type == "image/jpeg"
+    with PILImage.open(io.BytesIO(preview.data)) as im:  # type: ignore[arg-type]
+        assert im.format == "JPEG" and max(im.size) <= 256
+
+
+def test_output_path_does_not_follow_a_symlinked_thumbnail_name(tmp_path: Path) -> None:
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "victim.txt"
+    victim.write_bytes(b"precious")
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "out_thumb.jpeg").symlink_to(victim)
+    _generate_to(tmp_path, exports / "out.png")
+    assert victim.read_bytes() == b"precious"
+    assert (exports / "out_thumb.jpeg").is_symlink()
+
+
+def test_output_path_keeps_an_existing_thumbnail_named_file(tmp_path: Path) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "out_thumb.jpeg").write_bytes(b"mine")
+    _generate_to(tmp_path, exports / "out.png")
+    assert (exports / "out_thumb.jpeg").read_bytes() == b"mine"
+
+
+def test_output_path_taken_name_still_writes_no_thumbnail(tmp_path: Path) -> None:
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "out.png").write_bytes(b"old")
+    (exports / "out-1_thumb.jpeg").symlink_to(tmp_path / "nowhere")
+    result = _generate_to(tmp_path, exports / "out.png")
+    assert result.metadata[0]["full_path"] == str(exports / "out-1.png")
+    assert not (tmp_path / "nowhere").exists()
+    assert sorted(p.name for p in exports.iterdir()) == ["out-1.png", "out-1_thumb.jpeg",
+                                                         "out.png"]
+
+
+def test_storage_root_still_gets_its_thumbnail_without_output_path(tmp_path: Path) -> None:
+    services = fake_services(tmp_path, store=None)
+    result = run(services.engine.generate(tier=ModelTier.NB2, prompt="x"))
+    thumb = result.metadata[0]["thumb_path"]
+    assert thumb and Path(thumb).is_file() and Path(thumb).parent == tmp_path / "out"
