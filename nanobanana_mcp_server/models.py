@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 import json
 import logging
+import math
 import os
 from pathlib import Path
 import re
@@ -183,14 +184,25 @@ def _spec(name: str, raw: Mapping[str, Any], sources: str) -> TierSpec:
     ):
         raise ModelRegistryError(f"{where}: supports takes booleans for {list(SUPPORT_KEYS)}")
     timeout = raw.get("timeout_s", 60)
-    if isinstance(timeout, bool) or not isinstance(timeout, int | float) or timeout <= 0:
-        raise ModelRegistryError(f"{where}: timeout_s must be a positive number")
+    if (
+        isinstance(timeout, bool)
+        or not isinstance(timeout, int | float)
+        or not math.isfinite(timeout)
+        or timeout <= 0
+    ):
+        raise ModelRegistryError(f"{where}: timeout_s must be a finite positive number")
     prices = raw.get("price_usd", {})
     if not isinstance(prices, dict) or not all(
-        k in RESOLUTIONS and isinstance(v, int | float) and not isinstance(v, bool) and v >= 0
+        k in RESOLUTIONS
+        and isinstance(v, int | float)
+        and not isinstance(v, bool)
+        and math.isfinite(v)
+        and v >= 0
         for k, v in prices.items()
     ):
-        raise ModelRegistryError(f"{where}: price_usd maps {list(RESOLUTIONS)} to prices >= 0")
+        raise ModelRegistryError(
+            f"{where}: price_usd maps {list(RESOLUTIONS)} to finite prices >= 0"
+        )
     display = raw.get("display_name", name)
     if not isinstance(display, str) or not display.strip():
         raise ModelRegistryError(f"{where}: display_name must be a non-empty string")
@@ -304,14 +316,27 @@ class ModelStatusBook:
         )
 
     def record_probe(self, model_id: str, *, found: bool) -> None:
-        """Probe result; never replaces the result of a real call."""
+        """Probe result; replaces a real call's result only once that has expired.
+
+        A ``generate`` result is authoritative while it counts (an unavailable one
+        for ``UNAVAILABLE_TTL``, an available one until the next call). An
+        unavailable one past its TTL is stale: ``current_model_id`` already tries
+        the candidate again, so the probe may refresh the record.
+        """
+        stale = self.get(model_id)
+        expired = (
+            stale is not None
+            and stale.source == "generate"
+            and stale.status == "unavailable"
+            and self.unavailable_until(model_id) is None
+        )
         self.state.set_model_status(
             model_id,
             "available" if found else "unavailable",
             "probe",
             format_ts(self.clock()),
             None,
-            keep_source="generate",
+            keep_source=None if expired else "generate",
         )
 
     def unavailable_until(self, model_id: str) -> datetime | None:

@@ -311,6 +311,75 @@ async def test_fallback_is_reported_in_model_fallback_from(tmp_path: Path, store
     assert "Warning: Model fallback" in result.content[0].text
 
 
+_CUSTOM_TIERS = """
+[tiers.nb3]
+family = "nb2"
+candidates = ["custom-nb3"]
+max_resolution = "4k"
+supports = { thinking = true, extreme_aspect = true }
+[tiers.mini]
+family = "flash"
+candidates = ["custom-mini"]
+"""
+
+
+def _custom_tier_app(tmp_path: Path, store, models: FakeModels):
+    from nanobanana_mcp_server.core.server import NanoBananaMCP
+    from tests._fakes import fake_registry_services
+
+    models_file = tmp_path / "custom-models.toml"
+    models_file.write_text(_CUSTOM_TIERS)
+    services = fake_registry_services(
+        tmp_path, models, store=store, environ={"NANOBANANA_MODELS_FILE": str(models_file)})
+    services.server_config.allowed_dirs = (str(tmp_path),)
+    return NanoBananaMCP(services.server_config, services).server
+
+
+async def test_custom_nb2_family_tier_reports_and_sends_what_builtin_nb2_does(
+    tmp_path: Path, store
+) -> None:
+    # R-T-P11-006-L1c P3-2: the result once branched on the tier *name* (== NB2), so a
+    # custom ``family = "nb2"`` tier lost its thinking level and resolution. Since T6 the
+    # result is built from the request and the registry; this pins parity with ``nb2``.
+    args = {"prompt": "x", "resolution": "2k", "thinking_level": "low", "aspect_ratio": "8:1"}
+    outcomes = {}
+    for name in ("nb2", "nb3"):
+        models = FakeModels()
+        server = _custom_tier_app(tmp_path, store, models)
+        result = await call(server, {**args, "model_tier": name})
+        assert not result.is_error, result.content[0].text
+        outcomes[name] = (result, models.calls[0])
+    (nb2, nb2_call), (nb3, nb3_call) = outcomes["nb2"], outcomes["nb3"]
+    assert nb3.structured_content["request"] == nb2.structured_content["request"]
+    assert nb3.structured_content["request"]["thinking_level"] == "low"
+    assert nb3.structured_content["request"]["resolution"] == "2k"
+    assert nb3.structured_content["model"]["tier"] == "nb3"
+    assert nb3.structured_content["model"]["model_id"] == "custom-nb3"
+    assert nb3_call["config"].thinking_config == nb2_call["config"].thinking_config
+    assert nb3_call["config"].thinking_config.thinking_level.value == "LOW"
+    assert nb3_call["config"].image_config == nb2_call["config"].image_config
+    assert nb3_call["config"].image_config.image_size == "2K"
+    assert "with tier nb3 (custom-nb3)" in nb3.content[0].text
+
+
+async def test_custom_flash_family_tier_sends_no_nb2_only_parameters(
+    tmp_path: Path, store
+) -> None:
+    models = FakeModels()
+    server = _custom_tier_app(tmp_path, store, models)
+    result = await call(server, {"prompt": "x", "model_tier": "mini"})
+    assert not result.is_error, result.content[0].text
+    assert result.structured_content["request"]["thinking_level"] is None
+    assert result.structured_content["model"]["tier"] == "mini"
+    config = models.calls[0]["config"]
+    assert config is None or (config.thinking_config is None and config.image_config is None)
+    # the check follows the registry's capabilities, not the tier name
+    err = error_of(await call(server, {"prompt": "x", "model_tier": "mini",
+                                       "thinking_level": "low"}))
+    assert err["code"] == "unsupported_combination"
+    assert err["details"]["supported_tiers"] == ["nb2", "nb3"]
+
+
 async def test_approved_cost_without_a_spend_guard_changes_nothing(tmp_path: Path, store) -> None:
     # Services built by hand have no BudgetPolicy (the guard is tested in test_budget.py
     # and test_confirm.py); the schema still rejects a negative amount.

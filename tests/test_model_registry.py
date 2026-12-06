@@ -182,6 +182,33 @@ def test_bad_models_file_fails_with_the_path_and_reason(
     assert path in str(exc.value)
 
 
+@pytest.mark.parametrize("value", ["nan", "+nan", "-nan", "inf", "+inf", "-inf"])
+@pytest.mark.parametrize(
+    ("template", "match"),
+    [
+        ("[tiers.nb2]\ntimeout_s = {value}", "timeout_s must be a finite positive number"),
+        ('[tiers.nb2]\nprice_usd = {{ "1k" = {value} }}', "price_usd .* finite prices"),
+    ],
+)
+def test_nan_and_infinity_in_the_models_file_are_rejected_at_load(
+    tmp_path: Path, template: str, match: str, value: str
+) -> None:
+    # TOML spells them out; ``nan <= 0`` and ``inf >= 0`` used to slip past the checks and
+    # crash later (``math.ceil(inf)``) or print non-JSON ``Infinity``/``NaN``.
+    path = write_models(tmp_path, template.format(value=value))
+    with pytest.raises(ModelRegistryError, match=match) as exc:
+        load_registry({"NANOBANANA_MODELS_FILE": path})
+    assert path in str(exc.value)
+
+
+def test_finite_numbers_still_load(tmp_path: Path) -> None:
+    path = write_models(
+        tmp_path, '[tiers.nb2]\ntimeout_s = 90.5\nprice_usd = { "1k" = 0, "2k" = 0.25 }'
+    )
+    spec = load_registry({"NANOBANANA_MODELS_FILE": path}).tiers["nb2"]
+    assert spec.timeout_s == 90.5 and spec.price_usd["1k"] == 0.0 and spec.price_usd["2k"] == 0.25
+
+
 def test_missing_models_file_is_a_startup_error(tmp_path: Path) -> None:
     with pytest.raises(ModelRegistryError, match="cannot be read"):
         load_registry({"NANOBANANA_MODELS_FILE": str(tmp_path / "nope.toml")})
@@ -486,3 +513,44 @@ def test_store_keeps_probe_rows_from_overwriting_call_results(store, clock: Cloc
     book.record_probe("n", found=False)
     assert book.get("n").source == "probe" and not book.is_unavailable("n")
     assert json.loads(json.dumps(store.state.get_model_status("m")))["detail"] == "404"
+
+
+def test_expired_unavailable_call_record_is_refreshed_by_a_probe(store, clock: Clock) -> None:
+    from nanobanana_mcp_server.models import UNAVAILABLE_TTL
+
+    book = ModelStatusBook.for_store(store)
+    book.record_call("m", available=False, detail="404")
+    clock.now += UNAVAILABLE_TTL - timedelta(seconds=1)
+    book.record_probe("m", found=True)  # still inside the TTL: the real call result stands
+    assert book.get("m").source == "generate" and book.is_unavailable("m")
+
+    clock.now += timedelta(seconds=2)  # past the TTL: ``current_model_id`` tries it again
+    assert not book.is_unavailable("m")
+    book.record_probe("m", found=True)
+    after = book.get("m")
+    assert (after.status, after.source) == ("available", "probe")
+    assert after.checked_at == clock.now
+
+
+def test_expired_unavailable_record_follows_a_probe_that_still_says_missing(
+    store, clock: Clock
+) -> None:
+    from nanobanana_mcp_server.models import UNAVAILABLE_TTL
+
+    book = ModelStatusBook.for_store(store)
+    book.record_call("m", available=False, detail="404")
+    clock.now += UNAVAILABLE_TTL + timedelta(minutes=1)
+    book.record_probe("m", found=False)
+    after = book.get("m")
+    assert (after.status, after.source) == ("unavailable", "probe") and after.detail is None
+    assert not book.is_unavailable("m")  # a probe never blocks a candidate
+
+
+def test_probe_never_replaces_an_available_call_record_even_when_old(
+    store, clock: Clock
+) -> None:
+    book = ModelStatusBook.for_store(store)
+    book.record_call("m", available=True)
+    clock.now += timedelta(days=3)
+    book.record_probe("m", found=False)
+    assert (book.get("m").status, book.get("m").source) == ("available", "generate")

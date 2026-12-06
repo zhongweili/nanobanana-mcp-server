@@ -253,7 +253,7 @@ Inline calls send a progress notification when each image starts and finishes (`
 | `NANOBANANA_RETENTION_DAYS` | `0` (never) | Delete generated/edited images and their handles after N days |
 | `NANOBANANA_PREVIEW` | `thumbnail` | Default of `preview` |
 | `RETURN_FULL_IMAGE` | `false` | Deprecated: `true` means `NANOBANANA_PREVIEW=full`. Removed in 1.0 |
-| `NANOBANANA_ALLOWED_DIRS` | home, cwd, temp | Directories for file sources and `output_path` (`:`-separated; `IMAGE_OUTPUT_DIR` is always included) |
+| `NANOBANANA_ALLOWED_DIRS` | home, cwd, temp | Directories for file sources and `output_path` (`:`-separated, `;` on Windows; `IMAGE_OUTPUT_DIR` is always included) |
 | `NANOBANANA_ALLOW_HTTPS_SOURCES` | `false` | Accept `https://` URLs as sources |
 | `NANOBANANA_CONFIRM_ABOVE_USD` | `0.5` | Spend guard, see above |
 | `NANOBANANA_DAILY_BUDGET_USD` | `10` (remote `5`) | 〃 |

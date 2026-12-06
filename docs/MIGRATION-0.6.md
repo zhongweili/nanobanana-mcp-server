@@ -103,7 +103,7 @@ the README.
 - **Allowed directories** (new, local only): by default your home directory (except
   dot-directories directly under it), the server's working directory, the temp
   directory and `IMAGE_OUTPUT_DIR`. Add others with `NANOBANANA_ALLOWED_DIRS`
-  (separated by `:`). This applies to file sources too.
+  (separated by `:`, or by `;` on Windows). This applies to file sources too.
 - **A second stored copy.** With `output_path`, 0.6 writes your file *and* keeps
   its own copy in `IMAGE_OUTPUT_DIR` (under a dated folder) so the `image_id`
   stays valid if you move or edit your file. Imported sources get a stored copy

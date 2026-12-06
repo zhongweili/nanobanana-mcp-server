@@ -45,6 +45,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `mypy` passes on `tasks.py` with or without the `[tasks]` extra; removed an unused helper.
 - A test that failed when the random temporary directory name contained `_2`.
+- `models.toml` / `NANOBANANA_MODELS_FILE` reject `nan` and `inf` in `timeout_s` and `price_usd` at load, with the file and key named, instead of failing later.
+- `list_models(refresh=true)` refreshes a "model not found" record from a real call once it is older than an hour (when the model is tried again), instead of showing it as unavailable until the next generation.
+- The warning for unknown command-line arguments hides values (`--api-key=***`, `GEMINI_API_KEY=***`, and the word after `--token`-style flags).
+- `NANOBANANA_ALLOWED_DIRS` is documented as `;`-separated on Windows.
 
 ## [0.5.0] - 2026-11-30
 

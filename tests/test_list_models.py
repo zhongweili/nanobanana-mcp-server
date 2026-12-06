@@ -268,3 +268,26 @@ async def test_models_resource_is_public_for_an_hour(tmp_path: Path, store) -> N
     async with Client(server, mode="legacy") as client:
         legacy = await client.read_resource_mcp("nanobanana://models")
     assert legacy.model_dump(by_alias=True, exclude_none=True).get("ttlMs", 0) == 0
+
+
+def test_refresh_updates_a_generate_unavailable_record_older_than_the_ttl(
+    tmp_path: Path,
+) -> None:
+    from datetime import timedelta
+
+    now = [datetime(2026, 12, 1, tzinfo=UTC)]
+    store = ImageStore(tmp_path / "store", clock=lambda: now[0])
+    try:
+        models = RegistryModels(missing={NB2_GA}, existing=set(ALL_IDS))
+        services = fake_registry_services(tmp_path, models, store=store)
+        run(services.engine.generate(tier="nb2", prompt="x"))  # 404 on NB2_GA is recorded
+        assert statuses(run(models_payload(services, refresh=True)), "nb2")[NB2_GA] == (
+            "unavailable", "generate")  # inside the hour the call result stands
+
+        now[0] += timedelta(hours=1, minutes=1)
+        models.missing.clear()  # the model now exists
+        payload = run(models_payload(services, refresh=True))
+        assert tier(payload, "nb2")["model_id"] == NB2_GA  # tried again...
+        assert statuses(payload, "nb2")[NB2_GA] == ("available", "probe")  # ...and shown so
+    finally:
+        store.close()

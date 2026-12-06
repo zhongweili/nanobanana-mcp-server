@@ -83,3 +83,35 @@ def test_unknown_arguments_are_ignored_with_a_warning(
     assert exit_info.value.code == 1  # reached the server start, not an argparse error (2)
     assert "Ignoring unknown command-line arguments: --stdio extra" in caplog.text
     assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize(("unknown", "shown"), [
+    (["--stdio", "extra"], "--stdio extra"),
+    (["--api-key=sk-live-123"], "--api-key=***"),
+    (["GEMINI_API_KEY=sk-live-123"], "GEMINI_API_KEY=***"),
+    (["--api-key", "sk-live-123", "--stdio"], "--api-key *** --stdio"),
+    (["--auth-token", "t0ken", "--port=8080"], "--auth-token *** --port=***"),
+    (["--password", "--stdio"], "--password --stdio"),  # no value to hide
+    (["--Secret=a=b"], "--Secret=***"),
+    (["--mode=x", "plain"], "--mode=*** plain"),
+])
+def test_unknown_argument_warning_hides_values(unknown: list[str], shown: str) -> None:
+    assert server._redact_unknown(unknown) == shown
+
+
+def test_unknown_argument_warning_never_logs_a_key_given_on_the_command_line(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr(server, "setup_logging", lambda **_: None)
+
+    def stop() -> None:
+        raise ConfigurationError("stop here")
+
+    monkeypatch.setattr(server, "create_wrapper_app", stop)
+    with pytest.raises(SystemExit):
+        server.main(["--api-key=sk-live-123", "GEMINI_API_KEY=sk-live-456", "--token", "sk-789"])
+    assert "Ignoring unknown command-line arguments: --api-key=*** GEMINI_API_KEY=*** --token ***" in caplog.text
+    assert "sk-" not in caplog.text
+    captured = capsys.readouterr()
+    assert captured.out == "" and "sk-" not in captured.err

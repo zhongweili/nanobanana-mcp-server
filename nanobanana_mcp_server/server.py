@@ -9,6 +9,7 @@ Gemini 3.1 Flash Image (Nano Banana 2), Gemini 3 Pro Image, and Gemini 2.5 Flash
 import argparse
 import logging
 import os
+import re
 import sys
 from typing import TYPE_CHECKING
 
@@ -148,6 +149,30 @@ def _parse_cli(argv: "list[str] | None") -> "tuple[argparse.Namespace, list[str]
     return parser.parse_known_args(argv)
 
 
+_SECRET_FLAG = re.compile(r"key|token|secret|passw|credential|auth", re.IGNORECASE)
+
+
+def _redact_unknown(unknown: "list[str]") -> str:
+    """The unknown arguments for the warning, with values hidden.
+
+    A client configured with ``GEMINI_API_KEY=...`` or ``--api-key ...`` on the
+    command line (instead of the environment) must not get the key written into its
+    log: ``name=value`` becomes ``name=***``, and so does the word after a bare flag
+    whose name looks like a credential.
+    """
+    shown: list[str] = []
+    hide_next = False
+    for arg in unknown:
+        if hide_next and not arg.startswith("-"):
+            shown.append("***")
+            hide_next = False
+            continue
+        name, equals, _value = arg.partition("=")
+        hide_next = not equals and bool(_SECRET_FLAG.search(arg))
+        shown.append(f"{name}=***" if equals else arg)
+    return " ".join(shown)
+
+
 def _print_skill_path() -> int:
     from .skill import skill_dir
 
@@ -172,7 +197,7 @@ def main(argv: "list[str] | None" = None) -> None:
 
     logger = logging.getLogger(__name__)
     if unknown:
-        logger.warning("Ignoring unknown command-line arguments: %s", " ".join(unknown))
+        logger.warning("Ignoring unknown command-line arguments: %s", _redact_unknown(unknown))
 
     try:
         logger.info("Starting Nano Banana MCP Server...")
