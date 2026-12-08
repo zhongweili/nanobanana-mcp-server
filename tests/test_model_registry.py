@@ -80,16 +80,21 @@ def write_models(tmp_path: Path, text: str, name: str = "models.toml") -> str:
 # --- loading and override priority ----------------------------------------------------------
 
 
-def test_packaged_registry_has_the_three_tiers_and_checked_prices() -> None:
+def test_packaged_registry_has_the_four_tiers_and_checked_prices() -> None:
     reg = load_registry({})
     assert reg.default_tier == "nb2"
-    assert reg.tier_names() == ["nb2", "pro", "flash"]
+    assert reg.tier_names() == ["nb2", "nb3", "pro", "flash"]
     assert reg.tiers["nb2"].candidates == (NB2_GA, NB2_PREVIEW)
     assert reg.tiers["pro"].candidates == (PRO_GA, PRO_PREVIEW)
     assert reg.tiers["flash"].candidates == ("gemini-2.5-flash-image",)
     assert dict(reg.tiers["nb2"].price_usd) == {"1k": 0.067, "2k": 0.101, "4k": 0.151}
     assert dict(reg.tiers["pro"].price_usd) == {"1k": 0.134, "2k": 0.134, "4k": 0.24}
     assert dict(reg.tiers["flash"].price_usd) == {"1k": 0.039}
+    nb3 = reg.tiers["nb3"]
+    assert nb3.candidates == ("gemini-nano-banana-3",)
+    assert (nb3.family, nb3.max_resolution) == ("nb3", "8k")
+    assert dict(nb3.price_usd) == {"1k": 0.0336, "2k": 0.0504, "4k": 0.113, "8k": 0.3402}
+    assert dict(nb3.supports) == {"thinking": True, "grounding": True, "extreme_aspect": True}
     assert reg.tiers["nb2"].supports["thinking"] and not reg.tiers["pro"].supports["thinking"]
     assert all(spec.pinned_by is None for spec in reg.tiers.values())
     assert reg.sources == (str(PACKAGED_MODELS_FILE),)
@@ -128,8 +133,8 @@ def test_blank_env_override_is_ignored() -> None:
 
 def test_external_file_adds_a_tier_that_reaches_the_tool_schema(tmp_path: Path) -> None:
     path = write_models(tmp_path, """
-default_tier = "nb3"
-[tiers.nb3]
+default_tier = "nb4"
+[tiers.nb4]
 display_name = "Next banana"
 family = "nb2"
 candidates = ["gemini-4-flash-image-preview"]
@@ -138,16 +143,16 @@ supports = { thinking = true }
 price_usd = { "1k" = 0.05 }
 """)
     reg = load_registry({"NANOBANANA_MODELS_FILE": path})
-    assert reg.tier_names() == ["nb2", "pro", "flash", "nb3"]
-    assert reg.default_tier == "nb3"
-    assert reg.tiers["nb3"].family == "nb2"
-    assert reg.tiers["nb3"].supports == {"thinking": True, "grounding": False,
+    assert reg.tier_names() == ["nb2", "nb3", "pro", "flash", "nb4"]
+    assert reg.default_tier == "nb4"
+    assert reg.tiers["nb4"].family == "nb2"
+    assert reg.tiers["nb4"].supports == {"thinking": True, "grounding": False,
                                         "extreme_aspect": False}
 
     server = FastMCP("t")
     register_generate_image_tool(server, reg.tier_names())
     schema = registered_tools(server)[0].parameters["properties"]["model_tier"]
-    assert schema["enum"] == ["nb2", "pro", "flash", "nb3", "auto"]
+    assert schema["enum"] == ["nb2", "nb3", "pro", "flash", "nb4", "auto"]
 
 
 def test_nanobanana_model_sets_the_default_tier(tmp_path: Path) -> None:
@@ -164,7 +169,7 @@ def test_nanobanana_model_sets_the_default_tier(tmp_path: Path) -> None:
         ('[tiers.nb2]\ncandidate = ["x"]', "unknown key"),
         ("[tiers.nb2]\ncandidates = []", "candidates must be a non-empty list"),
         ('[tiers.new]\nfamily = "dalle"\ncandidates = ["x"]', "family must be one of"),
-        ('[tiers.nb2]\nmax_resolution = "8k"', "max_resolution"),
+        ('[tiers.nb2]\nmax_resolution = "16k"', "max_resolution"),
         ('[tiers.nb2]\nprice_usd = { "4k" = -1 }', "price_usd"),
         ("[tiers.nb2]\nsupports = { flying = true }", "supports"),
         ("[tiers.nb2]\ntimeout_s = 0", "timeout_s"),

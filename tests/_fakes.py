@@ -19,6 +19,7 @@ from nanobanana_mcp_server.config.settings import (
     ModelSelectionConfig,
     ModelTier,
     NanoBanana2Config,
+    NanoBanana3Config,
     ProImageConfig,
     ServerConfig,
 )
@@ -119,6 +120,7 @@ MODEL_CONFIGS: dict[ModelTier, Callable[[], Any]] = {
     ModelTier.FLASH: FlashImageConfig,
     ModelTier.PRO: ProImageConfig,
     ModelTier.NB2: NanoBanana2Config,
+    ModelTier.NB3: NanoBanana3Config,
 }
 
 

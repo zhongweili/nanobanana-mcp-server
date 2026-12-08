@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **Nano Banana 3** as the opt-in tier `nb3` (`gemini-nano-banana-3`, family `nb3`): up to 8K (`resolution="8k"`, accepted only on `nb3`; other tiers answer `unsupported_combination`), thinking, grounding and extreme aspect ratios. `thinking_level="low"` is sent as MINIMAL (the model has no LOW level) and an empty level leaves the model's MEDIUM default. Prices from Google's model page (USD per image: 0.0336 / 0.0504 / 0.113 / 0.3402 for 1K / 2K / 4K / 8K; no free tier). `NANOBANANA_NB3_MODEL` pins its model ID like the other tiers. The default tier stays `nb2`.
+- On Vertex AI the `nb3` tier always uses the `global` endpoint (regional endpoints answer 404 for this model), whatever `GCP_REGION` says.
+- `8k` counts as a slow call for MCP Tasks.
+
+### Changed
+- The `tools/list` enums grow by `nb3` (`model_tier`, also on the 0.4 compatibility surface) and `8k` (`resolution`); no parameter was added or renamed.
+
 ## [0.6.0] - 2026-12-01
 
 **Breaking: new tool surface.** Agents that read `tools/list` adapt by themselves; anything that hard-codes 0.4/0.5 tool or parameter names needs updating. See [docs/MIGRATION-0.6.md](docs/MIGRATION-0.6.md). `NANOBANANA_COMPAT=0.4` serves the old tools on the new engine until 1.0.0, and `uvx nanobanana-mcp-server@0.5` pins the previous release. Environment variables and the default image folder are unchanged.

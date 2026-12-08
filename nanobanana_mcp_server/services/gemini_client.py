@@ -146,6 +146,13 @@ class GeminiClient:
         return bool(getattr(self.gemini_config, "supports_grounding", False))
 
     @property
+    def vertex_location(self) -> str:
+        """Vertex AI location: ``global`` for models served only there (Nano Banana 3)."""
+        if getattr(self.gemini_config, "vertex_global_only", False):
+            return "global"
+        return self.config.gcp_region
+
+    @property
     def client(self) -> genai.Client:
         """Lazy initialization of Gemini client."""
         if self._client is None:
@@ -174,13 +181,19 @@ class GeminiClient:
                 )
                 self._log_auth_method("API Key (Developer API)")
             else:  # VERTEX_AI
+                location = self.vertex_location
+                if location != self.config.gcp_region:
+                    self.logger.info(
+                        f"{self.model_name} is served only on the Vertex AI global endpoint; "
+                        f"using location=global instead of {self.config.gcp_region!r}"
+                    )
                 self._client = genai.Client(
                     vertexai=True,
                     project=self.config.gcp_project_id,
-                    location=self.config.gcp_region,
+                    location=location,
                     http_options=cast("Any", http_options),
                 )
-                self._log_auth_method(f"ADC (Vertex AI - {self.config.gcp_region})")
+                self._log_auth_method(f"ADC (Vertex AI - {location})")
         return cast("genai.Client", self._client)
 
     @staticmethod
@@ -221,7 +234,7 @@ class GeminiClient:
             image_config_kwargs["aspect_ratio"] = aspect_ratio
         resolution = config.get("resolution") if config else None
         if resolution:
-            resolution_map = {"4k": "4K", "2k": "2K", "1k": "1K", "high": "1K"}
+            resolution_map = {"8k": "8K", "4k": "4K", "2k": "2K", "1k": "1K", "high": "1K"}
             image_size = resolution_map.get(resolution.lower(), "1K")
             image_config_kwargs["image_size"] = image_size
             self.logger.info(f"Setting image_size={image_size} for resolution={resolution}")
@@ -251,8 +264,11 @@ class GeminiClient:
 
         if isinstance(self.gemini_config, NanoBanana2Config):
             if "thinking_level" in config:
+                # NB3 has no LOW level: its config maps "low" to MINIMAL.
+                level = str(config["thinking_level"]).lower()
+                name = self.gemini_config.THINKING_LEVELS.get(level, level.upper())
                 filtered["thinking_config"] = gx.ThinkingConfig(
-                    thinking_level=gx.ThinkingLevel[config["thinking_level"].upper()]
+                    thinking_level=gx.ThinkingLevel[name]
                 )
         elif isinstance(self.gemini_config, ProImageConfig):
             # gemini-3-pro-image-preview does not accept thinking_level.

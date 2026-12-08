@@ -44,12 +44,12 @@ AspectRatio = Literal[
     "1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9",
     "4:1", "1:4", "8:1", "1:8",
 ]
-Resolution = Literal["1k", "2k", "4k"]
+Resolution = Literal["1k", "2k", "4k", "8k"]
 ThinkingLevel = Literal["low", "high"]
 Preview = Literal["thumbnail", "full", "none"]
 
 EXTREME_ASPECT_RATIOS: Final = ("4:1", "1:4", "8:1", "1:8")
-_RES_RANK: Final = {"1k": 1, "2k": 2, "4k": 3}
+_RES_RANK: Final = {"1k": 1, "2k": 2, "4k": 3, "8k": 4}
 FULL_PREVIEW_LIMIT: Final = {"local": 8 * 1024 * 1024, "remote": 2 * 1024 * 1024}
 
 

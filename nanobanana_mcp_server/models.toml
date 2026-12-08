@@ -3,14 +3,15 @@
 # Each tier is a candidate chain: generation uses the first candidate not marked
 # unavailable, and falls back to the next one when Gemini answers "model not
 # found" (design 7.3). Override order, highest first:
-#   1. NANOBANANA_NB2_MODEL / NANOBANANA_PRO_MODEL / NANOBANANA_FLASH_MODEL
-#      (the tier then has exactly that one ID, and no fallback)
+#   1. NANOBANANA_NB2_MODEL / NANOBANANA_NB3_MODEL / NANOBANANA_PRO_MODEL /
+#      NANOBANANA_FLASH_MODEL (the tier then has exactly that one ID, and no fallback)
 #   2. the file named by NANOBANANA_MODELS_FILE (same layout, merged per tier,
 #      may add tiers)
 #   3. this file
 #
 # `family` picks the request shape: "nb2" (resolution, thinking level, grounding),
-# "pro" (resolution, grounding) or "flash" (prompt only, 1024px).
+# "nb3" (as nb2, plus 8K; thinking "low" is sent as MINIMAL; Vertex AI always on
+# the global endpoint), "pro" (resolution, grounding) or "flash" (prompt only, 1024px).
 #
 # IDs and prices checked 2026-12-01 against Google's model and pricing pages
 # (ai.google.dev now redirects to aistudio.google.com/docs):
@@ -18,6 +19,9 @@
 #   https://aistudio.google.com/docs/models/gemini-3-pro-image
 #   https://aistudio.google.com/docs/models/gemini-2.5-flash-image
 #   https://aistudio.google.com/docs/pricing
+# Nano Banana 3 checked 2026-12-08 (model page lists its own prices; no free tier):
+#   https://aistudio.google.com/docs/models/gemini-nano-banana-3
+#   https://docs.cloud.google.com/gemini/platform/models/guides/gemini-nano-banana-3
 # Prices are USD per output image, Gemini Developer API paid tier, not batch.
 # The "-preview" IDs are no longer listed there; they stay as fallbacks for
 # endpoints or projects that still serve only the preview names.
@@ -33,6 +37,17 @@ supports = { thinking = true, grounding = true, extreme_aspect = true }
 timeout_s = 60
 # $60 / 1M image tokens; 1K = 1120, 2K = 1680, 4K = 2520 tokens.
 price_usd = { "1k" = 0.067, "2k" = 0.101, "4k" = 0.151 }
+
+[tiers.nb3]
+display_name = "Nano Banana 3"
+family = "nb3"
+candidates = ["gemini-nano-banana-3"]
+max_resolution = "8k"
+supports = { thinking = true, grounding = true, extreme_aspect = true }
+# 8K output (~67 MP) takes longer than the 4K tiers; Google states no latency figure.
+timeout_s = 120
+# $30 / 1M image tokens, per the model page: 1K 0.0336, 2K 0.0504, 4K 0.113, 8K 0.3402.
+price_usd = { "1k" = 0.0336, "2k" = 0.0504, "4k" = 0.113, "8k" = 0.3402 }
 
 [tiers.pro]
 display_name = "Nano Banana Pro (Gemini 3 Pro Image)"

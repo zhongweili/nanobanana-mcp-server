@@ -52,14 +52,16 @@ Arguments worth knowing (all but `prompt` are optional):
 - `model_tier`: `auto` (the default) uses the server's default tier (`nb2` unless
   the user configured otherwise) and never switches on its own. Ask for `pro`
   explicitly when it is worth the price (below).
-- `resolution`: `1k` (default), `2k` or `4k`. `flash` supports `1k` only.
+- `resolution`: `1k` (default), `2k`, `4k` or `8k`. `8k` needs `nb3`; `flash`
+  supports `1k` only.
 - `aspect_ratio`: `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `4:5`, `5:4`,
-  `21:9`; the extreme `4:1`, `1:4`, `8:1`, `1:8` need a tier with extreme ratios (`nb2`).
+  `21:9`; the extreme `4:1`, `1:4`, `8:1`, `1:8` need a tier with extreme ratios (`nb2`, `nb3`).
   Set the ratio here, not in the prompt.
 - `negative_prompt`: things to keep out of the picture.
-- `thinking_level`: `low` or `high`, `nb2` only. `high` helps crowded compositions.
+- `thinking_level`: `low` or `high`, `nb2` and `nb3` only. `high` helps crowded
+  compositions.
 - `enable_grounding`: `true` lets the model use Google Search for real-world facts
-  (current landmarks, real products). Off by default; `nb2` and `pro` only.
+  (current landmarks, real products). Off by default; `nb2`, `nb3` and `pro` only.
 - `preview`: what the result inlines per image: `thumbnail` (512px JPEG, default),
   `full` (the original, capped by size) or `none`. Use `none` when you do not need
   to look at the image yourself; use `full` to check small text or fine detail.
@@ -83,11 +85,12 @@ edit_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", instruction="Make the sky sto
 `list_models` is authoritative for the deployment you are talking to. The bundled
 registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill):
 
-| Tier | Good for | 1K | 2K | 4K |
-|---|---|---|---|---|
-| `nb2` | Default. Fast, good quality, text rendering, extreme ratios, thinking | $0.067 | $0.101 | $0.151 |
-| `pro` | Complex scenes, dense or long text, highest fidelity | $0.134 | $0.134 | $0.24 |
-| `flash` | Cheapest drafts and simple images | $0.039 | — | — |
+| Tier | Good for | 1K | 2K | 4K | 8K |
+|---|---|---|---|---|---|
+| `nb2` | Default. Fast, good quality, text rendering, extreme ratios, thinking | $0.067 | $0.101 | $0.151 | — |
+| `nb3` | Nano Banana 3, opt-in. Everything `nb2` does, plus `8k` | $0.0336 | $0.0504 | $0.113 | $0.3402 |
+| `pro` | Complex scenes, dense or long text, highest fidelity | $0.134 | $0.134 | $0.24 | — |
+| `flash` | Cheapest drafts and simple images | $0.039 | — | — | — |
 
 - Start with `nb2` at `1k`. Go to `2k` or `4k` only for a final asset that needs
   the pixels (print, hero images, wallpapers).
@@ -96,6 +99,9 @@ registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill)
 - `pro` has no `thinking_level` and no extreme ratios; `flash` has neither and only
   `1k`. An unsupported mix fails with `unsupported_combination`, naming the tiers
   that do support it.
+- `nb3` is not the default: use it when the user asks for it or needs `8k`. An
+  `8k` image is about 67 megapixels and tens of megabytes: use it for print or very
+  large assets, not drafts, and expect `preview="full"` to fall back to a thumbnail.
 - Drafting many options: `n` up to 4 at `1k`, then edit or regenerate the winner.
 
 ## Spend: confirmations and limits
@@ -123,7 +129,7 @@ The server estimates each call's cost (price × images) before calling Gemini.
 
 ## Long calls
 
-Calls with `n` above 1, `2k` or `4k`, the `pro` tier or `thinking_level="high"`
+Calls with `n` above 1, `2k`, `4k` or `8k`, the `pro` tier or `thinking_level="high"`
 take tens of seconds. Clients that support MCP Tasks get them as a task and poll;
 others wait for the result while progress notifications arrive. Either way, wait
 for the result and do not send the same call again while one is running: a

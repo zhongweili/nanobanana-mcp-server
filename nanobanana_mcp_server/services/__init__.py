@@ -25,6 +25,7 @@ from ..config.settings import (
     ModelSelectionConfig,
     ModelTier,
     NanoBanana2Config,
+    NanoBanana3Config,
     ProImageConfig,
     ServerConfig,
 )
@@ -47,6 +48,7 @@ FAMILY_CONFIGS: dict[str, type[FlashImageConfig] | type[ProImageConfig]] = {
     "flash": FlashImageConfig,
     "pro": ProImageConfig,
     "nb2": NanoBanana2Config,
+    "nb3": NanoBanana3Config,
 }
 
 

@@ -8,7 +8,7 @@ when all three hold:
    extension for it (FastMCP's ``TasksExtension`` enforces this: a task is never
    returned to a client that did not ask, nor on a handshake-era connection);
 2. ``NANOBANANA_TASKS`` is ``auto`` (the default) and the extra is installed;
-3. the call is predicted to be slow (``is_slow_call``): ``n > 1``, a 2K or 4K
+3. the call is predicted to be slow (``is_slow_call``): ``n > 1``, a 2K, 4K or 8K
    resolution, the Pro tier (also when ``auto`` resolves to it), or
    ``thinking_level`` ``high``.
 
@@ -61,7 +61,7 @@ logger = logging.getLogger(__name__)
 TASK_TOOLS: Final = ("generate_image", "edit_image")
 # Design 5.1: the framework's 5 s default is slow for generations of tens of seconds.
 POLL_INTERVAL: Final = timedelta(seconds=2)
-SLOW_RESOLUTIONS: Final = frozenset({"2k", "4k"})
+SLOW_RESOLUTIONS: Final = frozenset({"2k", "4k", "8k"})
 
 
 def tasks_installed() -> bool:

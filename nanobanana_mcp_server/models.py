@@ -3,7 +3,8 @@
 The registry is static configuration: tiers, their candidate chains,
 capabilities and prices, merged from three layers (highest first):
 
-1. ``NANOBANANA_NB2_MODEL`` / ``NANOBANANA_PRO_MODEL`` / ``NANOBANANA_FLASH_MODEL``:
+1. ``NANOBANANA_NB2_MODEL`` / ``NANOBANANA_NB3_MODEL`` / ``NANOBANANA_PRO_MODEL`` /
+   ``NANOBANANA_FLASH_MODEL``:
    the tier gets exactly that one ID, and no fallback or status applies to it.
 2. The TOML file named by ``NANOBANANA_MODELS_FILE``, merged per tier; it may add tiers.
 3. The packaged ``models.toml``.
@@ -47,11 +48,12 @@ DEFAULT_TIER_ENV: Final = "NANOBANANA_MODEL"
 AUTO_TIER: Final = "auto"
 TIER_MODEL_ENV: Final = {
     "nb2": "NANOBANANA_NB2_MODEL",
+    "nb3": "NANOBANANA_NB3_MODEL",
     "pro": "NANOBANANA_PRO_MODEL",
     "flash": "NANOBANANA_FLASH_MODEL",
 }
-FAMILIES: Final = ("nb2", "pro", "flash")
-RESOLUTIONS: Final = ("1k", "2k", "4k")
+FAMILIES: Final = ("nb2", "nb3", "pro", "flash")
+RESOLUTIONS: Final = ("1k", "2k", "4k", "8k")
 SUPPORT_KEYS: Final = ("thinking", "grounding", "extreme_aspect")
 UNAVAILABLE_TTL: Final = timedelta(hours=1)
 PROBE_TIMEOUT_SECONDS: Final = 30.0
@@ -63,7 +65,7 @@ _TIER_KEYS: Final = frozenset(
 )
 _TOP_KEYS: Final = frozenset({"default_tier", "tiers"})
 # Gemini image model names: an "image" or "nano-banana" segment
-# ("gemini-3-pro-image-preview", "gemini-nano-banana-2.1"), not "imagen-…".
+# ("gemini-3-pro-image-preview", "gemini-nano-banana-3"), not "imagen-…".
 _IMAGE_MODEL_RE: Final = re.compile(r"(^|-)(image|nano-banana)(-|$)")
 
 

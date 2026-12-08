@@ -62,11 +62,15 @@
       "NANOBANANA_MODEL": {
         "required": false,
         "default": "auto",
-        "description": "Tier that model_tier=auto means (nb2, pro, flash; auto = the registry default, nb2)"
+        "description": "Tier that model_tier=auto means (nb2, nb3, pro, flash; auto = the registry default, nb2)"
       },
       "NANOBANANA_NB2_MODEL": {
         "required": false,
         "description": "Override the Gemini model ID used for the nb2 tier"
+      },
+      "NANOBANANA_NB3_MODEL": {
+        "required": false,
+        "description": "Override the Gemini model ID used for the nb3 tier"
       },
       "NANOBANANA_PRO_MODEL": {
         "required": false,

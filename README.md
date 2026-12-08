@@ -143,7 +143,7 @@ delete_images(older_than_days=30)                 # dry run: reports what would 
 delete_images(older_than_days=30, dry_run=false)  # deletes
 ```
 
-`generate_image` parameters: `prompt` (required, up to 8192 characters), `n` (1–4), `model_tier` (`auto` | `nb2` | `pro` | `flash`), `resolution` (`1k` | `2k` | `4k`, default `1k`), `aspect_ratio` (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, `21:9`, and on `nb2` also `4:1`, `1:4`, `8:1`, `1:8`), `reference_images` (0–3), `negative_prompt`, `thinking_level` (`low` | `high`, `nb2` only), `enable_grounding` (Google Search grounding, default off), `preview` (`thumbnail` | `full` | `none`), `approved_cost_usd`, and on a local server `output_path`.
+`generate_image` parameters: `prompt` (required, up to 8192 characters), `n` (1–4), `model_tier` (`auto` | `nb2` | `nb3` | `pro` | `flash`), `resolution` (`1k` | `2k` | `4k` | `8k`, default `1k`; `8k` on `nb3` only), `aspect_ratio` (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, `21:9`, and on `nb2` and `nb3` also `4:1`, `1:4`, `8:1`, `1:8`), `reference_images` (0–3), `negative_prompt`, `thinking_level` (`low` | `high`, `nb2` and `nb3`), `enable_grounding` (Google Search grounding, default off), `preview` (`thumbnail` | `full` | `none`), `approved_cost_usd`, and on a local server `output_path`.
 
 `edit_image` takes `image` and `instruction` (required), `reference_images` (0–2), and the same `n`, `model_tier`, `resolution` (empty: follow the source), `aspect_ratio`, `thinking_level`, `preview`, `approved_cost_usd` and `output_path`.
 
@@ -173,15 +173,17 @@ Everything lives under `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`):
 
 ## Models and prices
 
-| Tier | Model | Max resolution | Thinking | Grounding | Extreme ratios | USD per image (1K / 2K / 4K) |
+| Tier | Model | Max resolution | Thinking | Grounding | Extreme ratios | USD per image (1K / 2K / 4K / 8K) |
 |---|---|---|:-:|:-:|:-:|---|
 | `nb2` (default) | Gemini 3.1 Flash Image | 4K | yes | yes | yes | 0.067 / 0.101 / 0.151 |
+| `nb3` | Nano Banana 3 (`gemini-nano-banana-3`) | 8K | yes | yes | yes | 0.0336 / 0.0504 / 0.113 / 0.3402 |
 | `pro` | Gemini 3 Pro Image | 4K | no | yes | no | 0.134 / 0.134 / 0.24 |
 | `flash` | Gemini 2.5 Flash Image | 1K | no | no | no | 0.039 |
 
 - `model_tier="auto"` means the default tier (`nb2`, or `NANOBANANA_MODEL`). It **never** switches to Pro by itself; the keyword-based upgrade of 0.4.x is gone.
-- Each tier has a chain of candidate model IDs (bundled `models.toml`, checked against Google's model and pricing pages on 2026-12-01). If Gemini answers "model not found", the server marks that ID unavailable for an hour and falls back to the next candidate, and the result says so in `model.fallback_from` and `warnings`. No network call happens at startup.
-- Override per tier with `NANOBANANA_NB2_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` (a single ID, no fallback), or merge your own TOML with `NANOBANANA_MODELS_FILE` (same layout; may add tiers, change candidates and prices).
+- `nb3` is opt-in: ask for `model_tier="nb3"` or set `NANOBANANA_MODEL=nb3`. It is the only tier with `8k` (about 67 megapixels; such a PNG can be tens of megabytes, so `preview="full"` falls back to thumbnails and an 8K image may be too large to send back as an edit source). Its thinking levels are Google's MINIMAL, MEDIUM and HIGH: `thinking_level="low"` is sent as MINIMAL, `high` as HIGH, and leaving it empty uses the model's default (MEDIUM). Google lists no free tier for it. On Vertex AI it is served only on the `global` endpoint, so the server always uses `global` for this tier, whatever `GCP_REGION` says. Transparent PNGs it returns are stored as they are, alpha included.
+- Each tier has a chain of candidate model IDs (bundled `models.toml`, checked against Google's model and pricing pages on 2026-12-01; `nb3` on 2026-12-08). If Gemini answers "model not found", the server marks that ID unavailable for an hour and falls back to the next candidate, and the result says so in `model.fallback_from` and `warnings`. No network call happens at startup.
+- Override per tier with `NANOBANANA_NB2_MODEL`, `NANOBANANA_NB3_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` (a single ID, no fallback), or merge your own TOML with `NANOBANANA_MODELS_FILE` (same layout; may add tiers, change candidates and prices).
 - `list_models` shows the live state; `list_models(refresh=true)` probes Gemini with free metadata calls and lists image models no tier uses yet (`discovered_unmapped`).
 
 Prices are estimates for the Gemini Developer API paid tier. They drive the spend guard, not Google's bill: set a budget alert in Google Cloud as well.
@@ -216,7 +218,7 @@ Each result's `cost` block reports `estimated_usd` (what was booked), `confirmed
 
 ## Long calls: MCP Tasks and progress
 
-Calls predicted to be slow (`n` > 1, `2k` or `4k`, the `pro` tier, or `thinking_level="high"`) can run as [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) so a dropped connection does not lose (or re-bill) a generation. This needs the optional extra:
+Calls predicted to be slow (`n` > 1, `2k`, `4k` or `8k`, the `pro` tier, or `thinking_level="high"`) can run as [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) so a dropped connection does not lose (or re-bill) a generation. This needs the optional extra:
 
 ```bash
 uvx --from 'nanobanana-mcp-server[tasks]@latest' nanobanana-mcp-server
@@ -244,10 +246,10 @@ Inline calls send a progress notification when each image starts and finishes (`
 | `GEMINI_API_KEY` / `GOOGLE_API_KEY` | — | Gemini API key |
 | `NANOBANANA_AUTH_METHOD` | `auto` | `api_key`, `vertex_ai` or `auto` |
 | `GCP_PROJECT_ID` / `GOOGLE_CLOUD_PROJECT` | — | Vertex AI project |
-| `GCP_REGION` / `GOOGLE_CLOUD_LOCATION` | `global` | Vertex AI region |
+| `GCP_REGION` / `GOOGLE_CLOUD_LOCATION` | `global` | Vertex AI region (`nb3` always uses `global`) |
 | `GEMINI_BASE_URL` | — | Custom API endpoint (API-key auth; proxies, gateways) |
 | `NANOBANANA_MODEL` | `auto` (= `nb2`) | Tier that `model_tier="auto"` means |
-| `NANOBANANA_NB2_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` | — | Pin one model ID for a tier (no fallback) |
+| `NANOBANANA_NB2_MODEL`, `NANOBANANA_NB3_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` | — | Pin one model ID for a tier (no fallback) |
 | `NANOBANANA_MODELS_FILE` | — | TOML merged over the bundled model registry |
 | `IMAGE_OUTPUT_DIR` | `~/nanobanana-images` | Image store |
 | `NANOBANANA_RETENTION_DAYS` | `0` (never) | Delete generated/edited images and their handles after N days |

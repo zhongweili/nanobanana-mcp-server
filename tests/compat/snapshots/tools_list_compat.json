@@ -109,6 +109,7 @@
               {
                 "enum": [
                   "nb2",
+                  "nb3",
                   "pro",
                   "flash",
                   "auto"

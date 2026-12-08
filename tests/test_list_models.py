@@ -29,7 +29,8 @@ pytestmark = pytest.mark.unit
 NB2_GA, NB2_PREVIEW = "gemini-3.1-flash-image", "gemini-3.1-flash-image-preview"
 PRO_GA, PRO_PREVIEW = "gemini-3-pro-image", "gemini-3-pro-image-preview"
 FLASH = "gemini-2.5-flash-image"
-ALL_IDS = [NB2_GA, NB2_PREVIEW, PRO_GA, PRO_PREVIEW, FLASH]
+NB3 = "gemini-nano-banana-3"
+ALL_IDS = [NB2_GA, NB2_PREVIEW, NB3, PRO_GA, PRO_PREVIEW, FLASH]
 
 
 def run(coro: Any) -> Any:
@@ -70,7 +71,11 @@ def test_cached_listing_makes_no_call_and_matches_the_design_shape(tmp_path: Pat
         {"model_id": NB2_GA, "status": "unknown", "checked_at": None, "source": None},
         {"model_id": NB2_PREVIEW, "status": "unknown", "checked_at": None, "source": None},
     ]
-    assert [t["tier"] for t in payload["tiers"]] == ["nb2", "pro", "flash"]
+    nb3 = tier(payload, "nb3")
+    assert nb3["model_id"] == "gemini-nano-banana-3"
+    assert nb3["family"] == "nb3" and nb3["max_resolution"] == "8k"
+    assert nb3["price_usd"] == {"1k": 0.0336, "2k": 0.0504, "4k": 0.113, "8k": 0.3402}
+    assert [t["tier"] for t in payload["tiers"]] == ["nb2", "nb3", "pro", "flash"]
 
 
 def test_listing_reflects_generation_results(tmp_path: Path, store) -> None:

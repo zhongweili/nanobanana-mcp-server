@@ -77,9 +77,9 @@ async def test_schema_has_the_design_parameters_and_enums(tmp_path: Path) -> Non
                            "reference_images", "negative_prompt", "thinking_level",
                            "enable_grounding", "preview", "approved_cost_usd", "output_path"]
     assert tool.input_schema["required"] == ["prompt"]
-    assert props["model_tier"]["enum"] == ["nb2", "pro", "flash", "auto"]
+    assert props["model_tier"]["enum"] == ["nb2", "nb3", "pro", "flash", "auto"]
     assert props["model_tier"]["x-mcp-header"] == "Model"
-    assert props["resolution"] == {**props["resolution"], "enum": ["1k", "2k", "4k"],
+    assert props["resolution"] == {**props["resolution"], "enum": ["1k", "2k", "4k", "8k"],
                                    "default": "1k"}
     assert props["enable_grounding"]["default"] is False
     assert props["preview"]["enum"] == ["thumbnail", "full", "none"]
@@ -226,13 +226,18 @@ async def test_enable_grounding_sends_google_search(tmp_path: Path, tier: str) -
 
 
 @pytest.mark.parametrize(("args", "parameter", "supported"), [
-    ({"model_tier": "flash", "resolution": "4k"}, "resolution", ["nb2", "pro"]),
-    ({"model_tier": "flash", "resolution": "2k"}, "resolution", ["nb2", "pro"]),
-    ({"model_tier": "pro", "aspect_ratio": "8:1"}, "aspect_ratio", ["nb2"]),
-    ({"model_tier": "flash", "aspect_ratio": "1:4"}, "aspect_ratio", ["nb2"]),
-    ({"model_tier": "pro", "thinking_level": "low"}, "thinking_level", ["nb2"]),
-    ({"model_tier": "flash", "thinking_level": "high"}, "thinking_level", ["nb2"]),
-    ({"model_tier": "flash", "enable_grounding": True}, "enable_grounding", ["nb2", "pro"]),
+    ({"model_tier": "flash", "resolution": "4k"}, "resolution", ["nb2", "nb3", "pro"]),
+    ({"model_tier": "flash", "resolution": "2k"}, "resolution", ["nb2", "nb3", "pro"]),
+    ({"model_tier": "nb2", "resolution": "8k"}, "resolution", ["nb3"]),
+    ({"model_tier": "pro", "resolution": "8k"}, "resolution", ["nb3"]),
+    ({"model_tier": "flash", "resolution": "8k"}, "resolution", ["nb3"]),
+    ({"model_tier": "auto", "resolution": "8k"}, "resolution", ["nb3"]),
+    ({"model_tier": "pro", "aspect_ratio": "8:1"}, "aspect_ratio", ["nb2", "nb3"]),
+    ({"model_tier": "flash", "aspect_ratio": "1:4"}, "aspect_ratio", ["nb2", "nb3"]),
+    ({"model_tier": "pro", "thinking_level": "low"}, "thinking_level", ["nb2", "nb3"]),
+    ({"model_tier": "flash", "thinking_level": "high"}, "thinking_level", ["nb2", "nb3"]),
+    ({"model_tier": "flash", "enable_grounding": True}, "enable_grounding",
+     ["nb2", "nb3", "pro"]),
 ])
 async def test_unsupported_combination_names_the_supporting_tiers(
     tmp_path: Path, args: dict, parameter: str, supported: list[str]
@@ -243,8 +248,8 @@ async def test_unsupported_combination_names_the_supporting_tiers(
     assert err["details"]["parameter"] == parameter
     assert err["details"]["supported_tiers"] == supported
     assert f"Supported by: {', '.join(supported)}" in err["message"]
-    assert all(models_of(services, t).calls == [] for t in (ModelTier.NB2, ModelTier.PRO,
-                                                            ModelTier.FLASH))
+    assert all(models_of(services, t).calls == [] for t in (ModelTier.NB2, ModelTier.NB3,
+                                                            ModelTier.PRO, ModelTier.FLASH))
 
 
 async def test_capabilities_come_from_the_registry(tmp_path: Path, monkeypatch) -> None:

@@ -122,7 +122,7 @@ def test_build_services_routes_every_tier_to_output_dir(
     services = build_services(server_config, GeminiConfig())
 
     assert services.engine.output_dir == str(tmp_path)
-    assert set(services.engine.clients) == {ModelTier.FLASH, ModelTier.PRO, ModelTier.NB2}
+    assert set(services.engine.clients) == {ModelTier.FLASH, ModelTier.PRO, ModelTier.NB2, ModelTier.NB3}
     # Nothing is opened until the lifespan runs.
     assert services.store is None
     assert not (tmp_path / ".nanobanana").exists()

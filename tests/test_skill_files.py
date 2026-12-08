@@ -399,7 +399,7 @@ def test_the_checker_rejects_wrong_names(surfaces: dict[str, dict[str, Any]]) ->
         "`no_such_tool`": "not a tool",
         '`make_image(prompt="x")`': "no tool",
         '`generate_image(prompt="x", size="4k")`': "Additional properties",
-        '`generate_image(prompt="x", resolution="8k")`': "is not one of",
+        '`generate_image(prompt="x", resolution="16k")`': "is not one of",
         '`generate_image(prompt="x", n=9)`': "maximum",
         '`edit_image(instruction="x")`': "required",
         '`delete_images(image_ids=["img_123"])`': "does not match",
@@ -431,7 +431,7 @@ def test_price_table_matches_the_bundled_registry() -> None:
         assert row, f"no price row for {tier}"
         listed = [float(x) for x in re.findall(r"\$(\d+(?:\.\d+)?)", row.group(0))]
         prices = registry.get(tier).price_usd
-        assert listed == [prices[r] for r in ("1k", "2k", "4k") if r in prices], tier
+        assert listed == [prices[r] for r in ("1k", "2k", "4k", "8k") if r in prices], tier
 
 
 def test_links_resolve_and_every_reference_is_linked() -> None:

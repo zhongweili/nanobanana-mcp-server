@@ -213,11 +213,11 @@ def enhance_prompt_for_pro(prompt: str, resolution: str | None, negative_prompt:
             f"Create a high-quality, detailed image: {prompt}. "
             "Pay attention to composition, lighting, and fine details."
         )
-    if resolution in ["4k", "high", "2k"]:
+    if resolution in ["8k", "4k", "high", "2k"]:
         if "text" in prompt.lower() or "diagram" in prompt.lower():
             enhanced += " Ensure text is sharp and clearly readable at high resolution."
-        if resolution == "4k":
-            enhanced += " Render at maximum 4K quality with exceptional detail."
+        if resolution in ("4k", "8k"):
+            enhanced += f" Render at maximum {resolution.upper()} quality with exceptional detail."
     if negative_prompt:
         enhanced += f"\n\nAvoid: {negative_prompt}"
     return enhanced
@@ -774,7 +774,9 @@ class ImageEngine:
         """Thinking level sent to (and reported for) models that support it."""
         if not getattr(cfg, "supports_thinking", False):
             return None
-        level = thinking_level or getattr(cfg, "default_thinking_level", None)
+        default = (getattr(cfg, "default_thinking_level", None)
+                   if getattr(cfg, "thinking_default", True) else None)
+        level = thinking_level or default
         if level is None:
             return None
         return str(getattr(level, "value", level))

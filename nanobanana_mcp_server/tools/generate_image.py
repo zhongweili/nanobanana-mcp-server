@@ -170,15 +170,15 @@ def register_generate_image_tool(
                          "style, lighting, and any text to render.",
                          min_length=1, max_length=8192)
     n_field = Field(description="Number of images (the model may return fewer).", ge=1, le=4)
-    res_field = Field(description="Output resolution. 'flash' supports only '1k'.")
+    res_field = Field(description="Output resolution. '8k' needs nb3; 'flash' supports only '1k'.")
     ar_field = Field(description="Aspect ratio. 4:1, 1:4, 8:1 and 1:8 need a tier that "
-                     "supports extreme ratios (nb2).")
+                     "supports extreme ratios (nb2, nb3).")
     ref_field = Field(description=f"Reference images (0-3). Each is {source_help(local)}.",
                       max_length=3)
     neg_field = Field(description="Things to avoid.", max_length=1024)
-    think_field = Field(description="Reasoning depth for tiers that support it (nb2).")
+    think_field = Field(description="Reasoning depth for tiers that support it (nb2, nb3).")
     ground_field = Field(description="Use Google Search grounding for factual accuracy "
-                         "(tiers with grounding: nb2, pro). Off by default.")
+                         "(tiers with grounding: nb2, nb3, pro). Off by default.")
     cost_field = Field(description=COST_HELP, ge=0)
 
     if local:

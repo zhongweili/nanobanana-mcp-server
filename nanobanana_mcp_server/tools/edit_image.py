@@ -153,10 +153,10 @@ def register_edit_image_tool(
                       max_length=2)
     n_field = Field(description="Number of variants (the model may return fewer).", ge=1, le=4)
     res_field = Field(description="Output resolution; empty lets the model follow the "
-                      "source image. 'flash' supports only '1k'.")
+                      "source image. '8k' needs nb3; 'flash' supports only '1k'.")
     ar_field = Field(description="Aspect ratio; empty keeps the model's choice. 4:1, 1:4, "
-                     "8:1 and 1:8 need a tier that supports extreme ratios (nb2).")
-    think_field = Field(description="Reasoning depth for tiers that support it (nb2).")
+                     "8:1 and 1:8 need a tier that supports extreme ratios (nb2, nb3).")
+    think_field = Field(description="Reasoning depth for tiers that support it (nb2, nb3).")
     cost_field = Field(description=COST_HELP, ge=0)
 
     if local:

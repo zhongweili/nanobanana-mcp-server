@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from enum import Enum
 import os
 from pathlib import Path
+from typing import ClassVar
 
 from dotenv import load_dotenv
 
@@ -15,6 +16,7 @@ class ModelTier(str, Enum):
     FLASH = "flash"  # Speed-optimized (Gemini 2.5 Flash)
     PRO = "pro"  # Quality-optimized (Gemini 3 Pro)
     NB2 = "nb2"  # Nano Banana 2 (Gemini 3.1 Flash Image — Flash speed + Pro quality)
+    NB3 = "nb3"  # Nano Banana 3 (gemini-nano-banana-3: 8K, MINIMAL/MEDIUM/HIGH thinking)
     AUTO = "auto"  # Automatic selection
 
 
@@ -269,12 +271,40 @@ class NanoBanana2Config(ProImageConfig):
     request_timeout: int = 60  # Flash-speed model
     supports_thinking: bool = True  # Supports Minimal/High/Dynamic thinking
     supports_extreme_aspect_ratios: bool = True  # 4:1, 1:4, 8:1, 1:8
+    # Tool-level thinking_level -> the SDK's ThinkingLevel member name.
+    THINKING_LEVELS: ClassVar[dict[str, str]] = {"low": "LOW", "high": "HIGH"}
+    # Vertex AI: the configured region (GCP_REGION) is used as is.
+    vertex_global_only: ClassVar[bool] = False
 
     @classmethod
     def from_env(cls) -> "NanoBanana2Config":
         """Load NB2 config with optional NANOBANANA_NB2_MODEL override."""
         load_dotenv()
         return cls(model_name=_env_model_override("NANOBANANA_NB2_MODEL", cls.model_name))
+
+
+@dataclass
+class NanoBanana3Config(NanoBanana2Config):
+    """Nano Banana 3 (``gemini-nano-banana-3``): the NB2 request shape plus 8K output.
+
+    Its thinking levels are MINIMAL, MEDIUM (the model's default) and HIGH, so the
+    tool's ``low`` is sent as MINIMAL, and nothing is sent unless the caller asks
+    (``thinking_default`` False: the model's MEDIUM default applies). On Vertex AI
+    the model is served only on the ``global`` endpoint; regional ones answer 404.
+    """
+
+    model_name: str = "gemini-nano-banana-3"
+    max_resolution: int = 8192  # 8K
+    request_timeout: int = 120  # 8K output
+    thinking_default: bool = False
+    THINKING_LEVELS: ClassVar[dict[str, str]] = {"low": "MINIMAL", "high": "HIGH"}
+    vertex_global_only: ClassVar[bool] = True
+
+    @classmethod
+    def from_env(cls) -> "NanoBanana3Config":
+        """Load NB3 config with optional NANOBANANA_NB3_MODEL override."""
+        load_dotenv()
+        return cls(model_name=_env_model_override("NANOBANANA_NB3_MODEL", cls.model_name))
 
 
 @dataclass

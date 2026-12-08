@@ -160,7 +160,7 @@
               }
             ],
             "default": null,
-            "description": "Aspect ratio; empty keeps the model's choice. 4:1, 1:4, 8:1 and 1:8 need a tier that supports extreme ratios (nb2)."
+            "description": "Aspect ratio; empty keeps the model's choice. 4:1, 1:4, 8:1 and 1:8 need a tier that supports extreme ratios (nb2, nb3)."
           },
           "image": {
             "description": "The image to edit: an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
@@ -178,6 +178,7 @@
             "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
             "enum": [
               "nb2",
+              "nb3",
               "pro",
               "flash",
               "auto"
@@ -229,7 +230,8 @@
                 "enum": [
                   "1k",
                   "2k",
-                  "4k"
+                  "4k",
+                  "8k"
                 ],
                 "type": "string"
               },
@@ -238,7 +240,7 @@
               }
             ],
             "default": null,
-            "description": "Output resolution; empty lets the model follow the source image. 'flash' supports only '1k'."
+            "description": "Output resolution; empty lets the model follow the source image. '8k' needs nb3; 'flash' supports only '1k'."
           },
           "thinking_level": {
             "anyOf": [
@@ -254,7 +256,7 @@
               }
             ],
             "default": null,
-            "description": "Reasoning depth for tiers that support it (nb2)."
+            "description": "Reasoning depth for tiers that support it (nb2, nb3)."
           }
         },
         "required": [
@@ -539,11 +541,11 @@
               }
             ],
             "default": null,
-            "description": "Aspect ratio. 4:1, 1:4, 8:1 and 1:8 need a tier that supports extreme ratios (nb2)."
+            "description": "Aspect ratio. 4:1, 1:4, 8:1 and 1:8 need a tier that supports extreme ratios (nb2, nb3)."
           },
           "enable_grounding": {
             "default": false,
-            "description": "Use Google Search grounding for factual accuracy (tiers with grounding: nb2, pro). Off by default.",
+            "description": "Use Google Search grounding for factual accuracy (tiers with grounding: nb2, nb3, pro). Off by default.",
             "type": "boolean"
           },
           "model_tier": {
@@ -551,6 +553,7 @@
             "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
             "enum": [
               "nb2",
+              "nb3",
               "pro",
               "flash",
               "auto"
@@ -617,11 +620,12 @@
           },
           "resolution": {
             "default": "1k",
-            "description": "Output resolution. 'flash' supports only '1k'.",
+            "description": "Output resolution. '8k' needs nb3; 'flash' supports only '1k'.",
             "enum": [
               "1k",
               "2k",
-              "4k"
+              "4k",
+              "8k"
             ],
             "type": "string"
           },
@@ -639,7 +643,7 @@
               }
             ],
             "default": null,
-            "description": "Reasoning depth for tiers that support it (nb2)."
+            "description": "Reasoning depth for tiers that support it (nb2, nb3)."
           }
         },
         "required": [
