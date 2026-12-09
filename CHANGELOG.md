@@ -7,16 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-- **Nano Banana 3** as the opt-in tier `nb3` (`gemini-nano-banana-3`, family `nb3`): up to 8K (`resolution="8k"`, accepted only on `nb3`; other tiers answer `unsupported_combination`), thinking, grounding and extreme aspect ratios. `thinking_level="low"` is sent as MINIMAL (the model has no LOW level) and an empty level leaves the model's MEDIUM default. Prices from Google's model page (USD per image: 0.0336 / 0.0504 / 0.113 / 0.3402 for 1K / 2K / 4K / 8K; no free tier). `NANOBANANA_NB3_MODEL` pins its model ID like the other tiers. The default tier stays `nb2`.
-- On Vertex AI the `nb3` tier always uses the `global` endpoint (regional endpoints answer 404 for this model), whatever `GCP_REGION` says.
-- `8k` counts as a slow call for MCP Tasks.
-- The `nb3` request timeout is 300 s (Vertex AI's guide recommends at least 300 s for 8K, which can take minutes); a shorter one cut the request while Google could already have billed it. Other tiers keep 60 s (`nb2`, `flash`) and 90 s (`pro`). An `8k` result (about 67 MP) is over the 50 MP edit-source limit, so `edit_image` on it answers `input_too_large`.
-
-### Changed
-- The `tools/list` enums grow by `nb3` (`model_tier`, also on the 0.4 compatibility surface) and `8k` (`resolution`); no parameter was added or renamed.
-
-## [0.6.0] - 2026-12-01
+## [0.6.0] - 2026-12-09
 
 **Breaking: new tool surface.** Agents that read `tools/list` adapt by themselves; anything that hard-codes 0.4/0.5 tool or parameter names needs updating. See [docs/MIGRATION-0.6.md](docs/MIGRATION-0.6.md). `NANOBANANA_COMPAT=0.4` serves the old tools on the new engine until 1.0.0, and `uvx nanobanana-mcp-server@0.5` pins the previous release. Environment variables and the default image folder are unchanged.
 
@@ -34,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Command line**: `--help` and `--version` work without any configuration.
 - **0.4 data import**: on first start, images still listed in `images.db` and `temp_images/image_registry.json` inside `IMAGE_OUTPUT_DIR` get handles of kind `imported`. Files are not moved or deleted.
 - `NANOBANANA_PROFILE` (`local`/`remote`), `NANOBANANA_ALLOWED_DIRS`, `NANOBANANA_COMPAT`.
+- **Nano Banana 3** as the opt-in tier `nb3` (`gemini-nano-banana-3`, family `nb3`): up to 8K (`resolution="8k"`, accepted only on `nb3`; other tiers answer `unsupported_combination`), thinking, grounding and extreme aspect ratios. `thinking_level="low"` is sent as MINIMAL (the model has no LOW level) and an empty level leaves the model's MEDIUM default. Prices from Google's model page (USD per image: 0.0336 / 0.0504 / 0.113 / 0.3402 for 1K / 2K / 4K / 8K; no free tier). `NANOBANANA_NB3_MODEL` pins its model ID like the other tiers. The default tier stays `nb2`.
+- On Vertex AI the `nb3` tier always uses the `global` endpoint (regional endpoints answer 404 for this model), whatever `GCP_REGION` says.
+- `8k` counts as a slow call for MCP Tasks.
+- The `nb3` request timeout is 300 s (Vertex AI's guide recommends at least 300 s for 8K, which can take minutes); a shorter one cut the request while Google could already have billed it. Other tiers keep 60 s (`nb2`, `flash`) and 90 s (`pro`). An `8k` result (about 67 MP) is over the 50 MP edit-source limit, so `edit_image` on it answers `input_too_large`.
 
 ### Changed
 - `model_tier="auto"` is always the default tier (`nb2` or `NANOBANANA_MODEL`); the keyword-based upgrade to Pro is gone.
@@ -44,6 +39,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Gemini 429 and 5xx answers are retried twice with backoff; safety blocks are reported as `safety_blocked`.
 - `FASTMCP_TRANSPORT=http` selects the remote profile (no file paths, no `output_path`) unless `NANOBANANA_PROFILE=local`. HTTP has no authentication in 0.6; keep it on loopback or a private network.
 - Prompts are sent as written (no automatic expansion for Pro).
+- `model_tier` accepts `nb3` (also on the 0.4 compatibility surface) and `resolution` accepts `8k`.
 
 ### Removed
 - Tools `upload_file`, `show_output_stats`, `maintenance`; `generate_image`'s `mode`, `file_id`, `input_image_path_1/2/3`, `system_instruction`, `return_full_image`.
@@ -209,6 +205,7 @@ Tool names, parameters and results are unchanged from 0.4.8. 0.6.0 will change t
 - Comprehensive test coverage
 - MIT License
 
+[0.6.0]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.7...v0.6.0
 [0.4.8]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.6...v0.4.7
 [0.4.6]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.5...v0.4.6
