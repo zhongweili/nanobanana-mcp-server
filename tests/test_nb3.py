@@ -108,6 +108,18 @@ def test_nb3_is_an_opt_in_tier_of_its_own_family() -> None:
     assert [t.name for t in reg.tiers.values() if t.max_resolution == "8k"] == ["nb3"]
 
 
+def test_nb3_timeout_covers_vertex_8k_guidance_and_other_tiers_keep_theirs() -> None:
+    # Vertex AI's guide: 8K can take minutes; use a client timeout of at least 300 s.
+    reg = load_registry({})
+    assert reg.tiers["nb3"].timeout_s >= 300
+    assert model_config_for(reg.tiers["nb3"]).request_timeout >= 300
+    assert {t: reg.tiers[t].timeout_s for t in ("nb2", "pro", "flash")} == {
+        "nb2": 60,
+        "pro": 90,
+        "flash": 60,
+    }
+
+
 def test_nb3_model_env_override_pins_like_the_other_tiers() -> None:
     assert TIER_MODEL_ENV["nb3"] == "NANOBANANA_NB3_MODEL"
     reg = load_registry({"NANOBANANA_NB3_MODEL": "  gemini-nano-banana-3-exp  "})
@@ -335,3 +347,19 @@ async def test_transparent_png_keeps_its_alpha(tmp_path: Path, store: ImageStore
         res = await client.read_resource_mcp(image["uri"])
     (content,) = res.contents
     assert content.mime_type == "image/png" and base64.b64decode(content.blob) == data
+
+
+# --- companion Skill -----------------------------------------------------------------------------
+
+
+def test_skill_tells_agents_the_nb3_thinking_mapping_and_the_8k_edit_limit() -> None:
+    from nanobanana_mcp_server.sources import MAX_SOURCE_PIXELS
+
+    assert MAX_SOURCE_PIXELS == 50_000_000  # the "50 MP" the Skill quotes
+    assert MAX_SOURCE_PIXELS < 8192 * 8192  # 8K (about 67 MP) cannot be an edit source
+    skill = (
+        Path(__file__).resolve().parents[1] / "skills" / "nanobanana-images" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    flat = " ".join(skill.split())
+    assert "`low` is sent as MINIMAL" in flat and "MEDIUM" in flat
+    assert "about 67 MP" in flat and "50 MP" in flat and "`input_too_large`" in flat

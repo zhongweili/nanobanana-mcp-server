@@ -59,7 +59,8 @@ Arguments worth knowing (all but `prompt` are optional):
   Set the ratio here, not in the prompt.
 - `negative_prompt`: things to keep out of the picture.
 - `thinking_level`: `low` or `high`, `nb2` and `nb3` only. `high` helps crowded
-  compositions.
+  compositions. On `nb3`, `low` is sent as MINIMAL (the model has no LOW level) and
+  leaving it empty gives the model's default, MEDIUM.
 - `enable_grounding`: `true` lets the model use Google Search for real-world facts
   (current landmarks, real products). Off by default; `nb2`, `nb3` and `pro` only.
 - `preview`: what the result inlines per image: `thumbnail` (512px JPEG, default),
@@ -101,7 +102,9 @@ registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill)
   that do support it.
 - `nb3` is not the default: use it when the user asks for it or needs `8k`. An
   `8k` image is about 67 megapixels and tens of megabytes: use it for print or very
-  large assets, not drafts, and expect `preview="full"` to fall back to a thumbnail.
+  large assets, not drafts, and expect `preview="full"` to fall back to a thumbnail. An `8k` image (about 67 MP)
+  is over the 50 MP limit for edit sources, so `edit_image` on it fails with
+  `input_too_large`: generate at `4k` if the image will be edited afterwards.
 - Drafting many options: `n` up to 4 at `1k`, then edit or regenerate the winner.
 
 ## Spend: confirmations and limits

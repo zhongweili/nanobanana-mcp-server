@@ -44,8 +44,10 @@ family = "nb3"
 candidates = ["gemini-nano-banana-3"]
 max_resolution = "8k"
 supports = { thinking = true, grounding = true, extreme_aspect = true }
-# 8K output (~67 MP) takes longer than the 4K tiers; Google states no latency figure.
-timeout_s = 120
+# Vertex AI's guide says 8K output (~67 MP) can take minutes and recommends a client
+# timeout of at least 300 s (or Cloud Storage output / streamGenerateContent). A shorter
+# timeout cuts the request while Google may already have generated and billed the image.
+timeout_s = 300
 # $30 / 1M image tokens, per the model page: 1K 0.0336, 2K 0.0504, 4K 0.113, 8K 0.3402.
 price_usd = { "1k" = 0.0336, "2k" = 0.0504, "4k" = 0.113, "8k" = 0.3402 }
 
