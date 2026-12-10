@@ -1,0 +1,21 @@
+# e05 Client.cancelRequest 0x1002f9e4c: fail the pending channel, then send notifications/cancelled
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+1002f9f24: bl      0x100a4388c ; -> _swift_allocError
+1002f9f28: mov     x25, x0
+1002f9f2c: stp     x21, x20, [x1]
+1002f9f30: strb    w23, [x1, #0x10]
+1002f9f34: mov     w8, #0x3
+1002f9f38: strb    w8, [x1, #0x79]
+   ^ ClientError case 3 = requestCancelled(id)
+1002f9fe0: adrp    x8, 0x100a61000
+1002f9fe4: add     x8, x8, #0x4d0 ; 0x100a614d0 "notifications/cancelled"
+1002f9fe8: sub     x8, x8, #0x20
+1002f9fec: orr     x27, x8, #0x8000000000000000
+1002fa034: mov     w8, #0x2e32
+1002fa038: movk    w8, #0x30, lsl #16
+1002fa03c: mov     x9, #-0x1d00000000000000
+1002fa040: stp     x8, x9, [x0, #0x10]
+   ^ 0x302e32 = "2.0" (jsonrpc)
+callers of the entry thunk 0x1002f9e28: 0x100303638 0x1003038ec 0x100303b70 0x100303c18 0x100303cc0
+1003036fc: adrp    x8, 0x100a61000
+100303700: add     x8, x8, #0x4f0 ; 0x100a614f0 "Failed to cancel request "

@@ -1,0 +1,61 @@
+# e10 Swift reflection metadata (__swift5_fieldmd) for the types behind Q1-Q3, dumped by tools/swiftmeta.py
+# Field types are mangled names with symbolic references resolved: SS=String, Sb=Bool, Sd=Double, Si=Int, Sg=Optional, Say..G=Array, SDy..G=Dictionary.
+# The address after @ is the field descriptor. Type and field names are the original ones.
+multipayload-enum {CC.Content}  @0x100b96c08
+    text: SS_{CC.Annotations}Sg11annotationst
+    image: Data4data_SS8mimeType{CC.Annotations}Sg11annotationst
+    audio: Data4data_SS8mimeType{CC.Annotations}Sg11annotationst
+    resource: {CC.EmbeddedResource}_{CC.Annotations}Sg11annotationst
+enum {CC.Content.(anon).CodingKeys}  @0x100b980ac
+    type: 
+    text: 
+    data: 
+    mimeType: 
+    annotations: 
+    resource: 
+multipayload-enum {CC.EmbeddedResource}  @0x100b96be0
+    text: {CC.TextResourceContents}
+    blob: {CC.BlobResourceContents}
+struct {CC.CallToolRequest.Params}  @0x100b97f04
+    name: SS
+    arguments: SDySS{CC.JSONValue}GSg
+struct {CC.CallToolResponse.Result}  @0x100b97f60
+    content: Say{CC.Content}G
+    isError: SbSg
+struct {CC.ProgressNotification.Params}  @0x100b97064
+    id: {CC.JSONRPCRequestID}
+    progress: SdSg
+    message: SSSg
+struct {CC.CancelledNotification.Params}  @0x100b97008
+    requestId: {CC.JSONRPCRequestID}
+    reason: SSSg
+struct {CC.Resource}  @0x100b97228
+    uri: SS
+    name: SSSg
+    description: SSSg
+    mimeType: SSSg
+struct {CC.Tool}  @0x100b97d80
+    name: SS
+    description: SSSg
+    inputSchema: {CC.Tool.InputSchema}
+    annotations: {CC.ToolAnnotations}Sg
+multipayload-enum {CC.ClientError}  @0x100b95770
+    requestFailed: {CC.JSONRPCRequest}_p7request_{CC.JSONRPCError}5errort
+    requestInvalidResponse: {CC.JSONRPCRequest}_p7request_Error5errorData4datat
+    requestTimedOut: {CC.JSONRPCRequest}_p7request_t
+    requestCancelled: {CC.JSONRPCRequestID}2id_t
+    capabilityNotSupported: SS
+    noPendingRequest: {CC.JSONRPCRequestID}2id_t
+    unsupportedNotification: SS6method_t
+    unexpectedRequestType: SS6method_SS12expectedTypet
+    notConnected: 
+struct {Context.ToolState}  @0x100b94214
+    parameterValues: SDySS{CC.JSONValue}G
+    toolResponse: {CC.CallToolResponse.Result}Sg
+    hasLoadedOnce: Sb
+    responseJSON: {CC.JSONValue}Sg
+    responseError: ErrorSg
+struct {Context.ConnectionError}  @0x100b92568
+    id: {ext@100c52638}
+    error: SS
+    timestamp: {ext@100c525a8}

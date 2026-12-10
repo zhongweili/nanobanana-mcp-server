@@ -1,0 +1,25 @@
+# e09 ToolDetailView 0x1001053c0: Raw tab = re-encode CallToolResponse.Result, decode as JSONValue
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+100105540: bl      0x100a3c9bc ; -> _$s10Foundation11JSONEncoderC16OutputFormattingV13prettyPrintedAEvgZ
+100105544: add     x8, x27, x19
+100105548: bl      0x100a3c9b0 ; -> _$s10Foundation11JSONEncoderC16OutputFormattingV10sortedKeysAEvgZ
+10010554c: add     x8, x27, x28
+100105550: bl      0x100a3c9c8 ; -> _$s10Foundation11JSONEncoderC16OutputFormattingV22withoutEscapingSlashesAEvgZ
+1001055c0: adrp    x1, 0x100c74000
+1001055c4: add     x1, x1, #0x4f0 ; 0x100c744f0
+1001055c8: add     x0, x22, #0x218
+1001055cc: ldr     x21, [sp, #0x10]
+1001055d0: bl      0x100a3ca40 ; -> _$s10Foundation11JSONEncoderC6encodeyAA4DataVxKSERzlFTj
+100105620: adrp    x0, 0x100c70000
+100105624: add     x0, x0, #0x6b8 ; 0x100c706b8
+100105628: add     x8, x22, #0x170
+10010562c: mov     x1, x25
+100105630: mov     x2, x24
+100105634: mov     x3, x0
+100105638: bl      0x100a3c980 ; -> _$s10Foundation11JSONDecoderC6decode_4fromxxm_AA4DataVtKSeRzlFTj
+type metadata (tools/meta.py): 0x100c744f0 -> ContextCore.CallToolResponse.Result ; 0x100c706b8 -> ContextCore.JSONValue
+
+ToolDetailView.swift debounce body 0x100102fac; the only Task.cancel() in 0x1000ffc00-0x100106200 is at 0x100102d34:
+100103000: mov     w0, #0x6500
+100103004: movk    w0, #0x1dcd, lsl #16
+   ^ 0x1dcd6500 ns = 500 ms

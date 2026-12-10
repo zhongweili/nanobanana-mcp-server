@@ -1,0 +1,27 @@
+# e08 image bubble 0x1001fbc04 (MessageThreadView.swift): NSImage(data:) or a 100x100 placeholder
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+1001fbc90: adrp    x8, 0x100c53000
+1001fbc94: ldr     x0, [x8, #0x718] ; GOT _OBJC_CLASS_$_NSImage
+1001fbc98: bl      0x100a43058 ; -> _objc_allocWithZone
+1001fbcb4: bl      0x100a3d2d4 ; -> _$s10Foundation4DataV19_bridgeToObjectiveCSo6NSDataCyF
+1001fbcb8: mov     x24, x0
+1001fbcbc: adrp    x8, 0x100ceb000
+1001fbcc0: ldr     x1, [x8, #0xe0] ; [0x100ceb0e0] -> 0x100bd175c "initWithData:"
+1001fbcc4: mov     x0, x23
+1001fbcc8: mov     x2, x24
+1001fbccc: bl      0x100a43118 ; -> _objc_msgSend
+1001fbcf8: bl      0x100a3f6d4 ; -> _$s7SwiftUI5ImageV02nsC0ACSo7NSImageC_tcfC
+...
+1001fbdac: b       0x1001fbe84
+1001fbdb0: mov     x0, #0x6870
+1001fbdb4: movk    x0, #0x746f, lsl #16
+1001fbdb8: movk    x0, #0x6f, lsl #32
+1001fbdbc: mov     x1, #-0x1b00000000000000
+1001fbdc0: bl      0x100a3f6ec ; -> _$s7SwiftUI5ImageV10systemNameACSS_tcfC
+   ^ "photo"
+1001fbdf4: mov     x0, #0x4059000000000000
+1001fbdf8: mov     w1, #0x0
+1001fbdfc: mov     x2, #0x4059000000000000
+1001fbe00: mov     w3, #0x0
+1001fbe04: bl      0x100a3e1b0 ; -> _$s7SwiftUI12_FrameLayoutV5width6height9alignmentAC12CoreGraphics7CGFloatVSg_AjA9AlignmentVtcfC
+   ^ 0x4059000000000000 = 100.0

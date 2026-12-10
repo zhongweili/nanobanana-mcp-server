@@ -1,0 +1,14 @@
+# e07 TextPreview 0x1000c63f4 and HighPerformanceTextView 0x1000c7008: size thresholds
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+1000c6510: and     x0, x19, #0xffffffffffff
+1000c6514: mov     w8, #0x4b41
+1000c6518: movk    w8, #0x4c, lsl #16
+1000c651c: cmp     x0, x8
+1000c6520: b.lt    0x1000c6664
+   ^ utf8 count < 0x4c4b41 (5,000,001) -> normal path; otherwise "File Too Large"
+1000c70f0: and     x0, x8, #0xffffffffffff
+1000c70f4: mov     w8, #0x423f
+1000c70f8: movk    w8, #0xf, lsl #16
+1000c70fc: cmp     x0, x8
+1000c7100: b.gt    0x1000c7228
+   ^ utf8 count > 0xf423f (999,999) -> skip syntax highlighting

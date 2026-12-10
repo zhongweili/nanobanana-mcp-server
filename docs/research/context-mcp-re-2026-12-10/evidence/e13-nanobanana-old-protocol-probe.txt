@@ -1,0 +1,10 @@
+# e13 What nanobanana-mcp-server 0.6.0 (9ed6351) sends to clients on each handshake protocol version
+# Method: a throw-away pytest in tests/contract/ (deleted afterwards) using the repo's fake Gemini backend and FastMCP's in-memory Client(mode="legacy"),
+# with mcp.client.session.LATEST_HANDSHAKE_VERSION patched to the version under test; one generate_image call per version. No Gemini call, no network.
+PROBE 2024-11-05 negotiated= 2024-11-05 blocks= ['text', 'resource_link', 'image'] structured= True
+PROBE 2025-03-26 negotiated= 2025-03-26 blocks= ['text', 'resource_link', 'image'] structured= True
+PROBE 2025-06-18 negotiated= 2025-06-18 blocks= ['text', 'resource_link', 'image'] structured= True
+PROBE 2025-11-25 negotiated= 2025-11-25 blocks= ['text', 'resource_link', 'image'] structured= True
+4 passed in 0.49s
+# tools/list for every version carried: _meta, annotations, description, inputSchema, name, outputSchema, title
+# resource_link content blocks, structuredContent and outputSchema entered the MCP schema in revision 2025-06-18.

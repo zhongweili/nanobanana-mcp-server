@@ -1,0 +1,17 @@
+# e12 REA 7.1.0 output, summarized (raw JSON kept out of the repo)
+# commands: rea inspect-native-dispatch-metadata work/Context.arm64 --json ; rea inspect-macho-function-starts work/Context.arm64 --kind starts
+objc_classes=347 objc_ivars=616 objc_dispatch_implementations=1073 objc_protocols=39
+swift_decls=0 swift_conformances=0 swift_dispatch_slots=0 swift_symbols=0
+coverage facets (facet, status, examined, decoded):
+  ('objc_class_method_ivar_metadata', 'partial', 347, 346)
+  ('binary_relative_pointers', 'partial', 2144, 2144)
+  ('objc_properties_categories', 'partial', 0, 0)
+  ('pointer_fixups', 'complete', 2, 2)
+  ('swift_generic_resilient_witnesses_overrides_async_coroutines', 'unsupported', 0, 0)
+  ('swift_conformances_static_witness_slots', 'partial', 0, 0)
+  ('swift_declarations', 'partial', 0, 0)
+  ('swift_class_vtable_descriptors', 'partial', 0, 0)
+Swift classes visible through the ObjC class list (Context / ContextCore only): _TtC11ContextCore11OAuthClient, _TtC11ContextCore12DXTTransport, _TtC11ContextCore14StdioTransport, _TtC11ContextCore17EventSourceParser, _TtC11ContextCore23StreamableHTTPTransport, _TtC11ContextCore6Client, _TtC7Context15KeychainManager, _TtC7Context16MCPClientManager, _TtC7Context16UpdaterViewModel, _TtC7Context17DXTConfigKeychain, _TtC7Context20OAuthCallbackHandler, _TtC7Context24CheckForUpdatesViewModel, _TtC7ContextP33_71F7BA3EDE38AEC4D3C1507EB468B08919ResourceBundleClass
+inspect-macho-function-starts: --limit is capped at 4096 per page, so the 55,032 starts were read with a 20-line LC_FUNCTION_STARTS parser instead.
+`rea search work/Context.arm64 --pattern "Unknown content type"` returned provider_unavailable (candidates: ghidra, hopper, ida, kuna); decompile, function, procedure-references and trace were not tried, their help text names the same providers.
+`rea inspect-binary-hardening` ran without a provider; its output was not needed for Q1-Q3.

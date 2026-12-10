@@ -1,0 +1,18 @@
+# e11 constants and tables located by tools/xr.py and a scan for 'mov w8,#imm ; str x8,[x20,#0x70]' (first stored property of an actor)
+## LRUCache(maxSize: 25) and Client.requestTimeout = 120
+1001f6158:     	mov	w8, #0x19               ; =25
+10023e298:     	mov	w8, #0x19               ; =25
+1002a24ac:     	mov	w8, #0x19               ; =25
+1002f6b34:     	mov	w8, #0x78               ; =120
+## method -> notification type table built in 0x1003ba820 (strings referenced, in order)
+0x1003ba820 +0x1fc: "notifications/initialized", "notifications/cancelled", "notifications/progress", "notifications/message", "notifications/stderr", "notifications/resources/list_changed", "notifications/resources/updated", "notifications/prompts/list_changed", "notifications/tools/list_changed"
+## JSONRPCErrorView.swift (0x1002e3980-0x1002e6100): small-string immediates and C strings
+0x1002e39ec 'Request Failed' ; 0x1002e3f94 '**Error ' ; 0x1002e42f0 'Details:' ; 0x1002e54fc '... and ' ; 0x1002e5540 ' more' ; 0x1002e5ad4 "Invalid Response" ; "exclamationmark.triangle"
+## JSONDecoder.dataDecodingStrategy.setter stub 0x100a3c950: all callers are outside Context/ContextCore (0x100000000-0x1003bb000)
+'0x100a3c950' @0x100a3c950: 3 refs
+    0x1004f7444 in fn 0x1004f7340 call
+    0x10065cf5c in fn 0x10065ce58 call
+    0x10065d108 in fn 0x10065cff4 call
+## protocol version string
+'2025-03-26' @0x100ab37e0: 1 refs
+    0x100352ea0 in fn 0x100352e9c 
