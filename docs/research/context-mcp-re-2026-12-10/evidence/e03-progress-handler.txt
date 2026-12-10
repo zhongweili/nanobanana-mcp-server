@@ -1,0 +1,23 @@
+# e03 Client notification handler 0x100306888: the progress branch only logs
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+100306eb4: add     x0, x0, #0x0
+100306eb8: adrp    x3, 0x100be0000
+100306ebc: add     x3, x3, #0xd50 ; 0x100be0d50 "Progress notifications are not yet supported"
+100306ec0: and     w2, w21, #0xff
+100306ec4: mov     x1, x20
+100306ec8: mov     x4, x22
+100306ecc: mov     w5, #0x2
+100306ed0: bl      0x100a42af4 ; -> __os_log_impl
+100306ed4: mov     x0, x22
+100306ed8: mov     x1, #-0x1
+100306edc: mov     x2, #-0x1
+100306ee0: bl      0x100a43d60 ; -> _swift_slowDealloc
+100306ee4: mov     x0, x20
+100306ee8: bl      0x100a4313c ; -> _objc_release
+100306eec: b       0x100306f80
+   (0x100306f80 is the common epilogue; nothing is stored on this path)
+100306f1c: mov     w8, #0x6
+100306f20: strb    w8, [x19, #0x79]
+100306f24: adrp    x8, 0x100a61000
+100306f28: add     x8, x8, #0x4a0 ; 0x100a614a0 "Received unsupported notification"
+   ^ default branch: ClientError case 6 (unsupportedNotification)

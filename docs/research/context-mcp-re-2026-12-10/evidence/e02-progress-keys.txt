@@ -1,0 +1,23 @@
+# e02 ProgressNotification.Params.CodingKeys.stringValue at 0x100359d7c: keys are id / progress / message
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+100359d7c: ldrb    w8, [x20]
+100359d80: mov     x9, #-0x1e00000000000000
+100359d84: mov     w10, #0x6469
+100359d88: cmp     w8, #0x1
+100359d8c: mov     x11, #-0x1800000000000000
+100359d90: mov     x12, #0x7270
+100359d94: movk    x12, #0x676f, lsl #16
+100359d98: movk    x12, #0x6572, lsl #32
+100359d9c: movk    x12, #0x7373, lsl #48
+100359da0: mov     x13, #-0x1900000000000000
+100359da4: mov     x14, #0x656d
+100359da8: movk    x14, #0x7373, lsl #16
+100359dac: movk    x14, #0x6761, lsl #32
+100359db0: movk    x14, #0x65, lsl #48
+100359db4: csel    x12, x12, x14, eq
+100359db8: csel    x11, x11, x13, eq
+100359dbc: cmp     w8, #0x0
+100359dc0: csel    x0, x10, x12, eq
+100359dc4: csel    x1, x9, x11, eq
+100359dc8: ret     
+   0x6469="id", 0x73736572676f7270="progress", 0x6567617373656d="message"; no "progressToken" or "total" key exists

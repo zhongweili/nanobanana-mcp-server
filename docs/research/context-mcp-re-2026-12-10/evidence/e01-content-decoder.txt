@@ -1,0 +1,30 @@
+# e01 Content.init(from:) at 0x100370e8c: type switch and the unknown-type throw
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+100370f4c: bl      0x100a41c6c ; -> _$ss22KeyedDecodingContainerV6decode_6forKeyS2Sm_xtKF
+...
+100370fcc: mov     w8, #0x6574
+100370fd0: movk    w8, #0x7478, lsl #16
+   ^ 0x74786574 = "text"
+1003710b8: mov     x0, #0x6d69
+1003710bc: movk    x0, #0x6761, lsl #16
+1003710c0: movk    x0, #0x65, lsl #32
+1003710c4: cmp     x27, x0
+   ^ "image"
+100371128: bl      0x100a41c9c ; -> _$ss22KeyedDecodingContainerV6decode_6forKeyqd__qd__m_xtKSeRd__lF
+10037116c: bl      0x100a41c6c ; -> _$ss22KeyedDecodingContainerV6decode_6forKeyS2Sm_xtKF
+   ^ image: decode(Data) then decode(String) for mimeType
+1003711d0: mov     x0, #0x7561
+1003711d4: movk    x0, #0x6964, lsl #16
+1003711d8: movk    x0, #0x6f, lsl #32
+1003711dc: cmp     x27, x0
+   ^ "audio"
+1003712d0: mov     x0, #0x6572
+1003712d4: movk    x0, #0x6f73, lsl #16
+1003712d8: movk    x0, #0x7275, lsl #32
+1003712dc: movk    x0, #0x6563, lsl #48
+1003712e0: cmp     x27, x0
+   ^ "resource"
+1003713dc: adrp    x8, 0x100a62000
+1003713e0: add     x8, x8, #0xdb0 ; 0x100a62db0 "Unknown content type: "
+100371464: bl      0x100a41684 ; -> _$ss13DecodingErrorO013dataCorruptedB06forKey2in16debugDescriptionAB0F0Qz_xSSts05KeyedA17ContainerProtocolRzlFZ
+100371474: bl      0x100a43f7c ; -> _swift_willThrow

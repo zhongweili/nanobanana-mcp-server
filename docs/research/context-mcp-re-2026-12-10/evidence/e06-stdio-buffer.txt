@@ -1,0 +1,23 @@
+# e06 StdioTransport reader 0x10039e1fc / 0x10039ecbc: DispatchIO water marks and the 128 MiB cap
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+10039e548: bl      0x100a40d30 ; -> _$sSo14OS_dispatch_ioC8DispatchE4type14fileDescriptor5queue14cleanupHandlerA2bCE10StreamTypeO_s5Int32VSo0a1_b1_H0C
+10039e54c: mov     x19, x0
+10039e550: mov     w1, #0x1
+10039e554: bl      0x100a42cbc ; -> _dispatch_io_set_low_water
+10039e558: mov     x0, x19
+10039e55c: mov     w1, #0x1000000
+10039e560: bl      0x100a42cb0 ; -> _dispatch_io_set_high_water
+10039e5d0: mov     w8, #0x8000000
+10039e5d4: str     x8, [x21, x23]
+   ^ 0x1000000 = 16 MiB high water; 0x8000000 = 128 MiB stored in the read context
+10039ee6c: ldur    x9, [x29, #-0xd8]
+10039ee70: cmp     x8, x9
+10039ee74: b.le    0x10039ef70
+10039ee78: bl      0x10039fdd8
+10039ee7c: mov     x1, x0
+10039ee80: adrp    x0, 0x100c78000
+10039ee84: add     x0, x0, #0x208 ; 0x100c78208
+10039ee88: mov     x2, #0x0
+10039ee8c: mov     w3, #0x0
+10039ee90: bl      0x100a4388c ; -> _swift_allocError
+   ^ buffer count > limit -> StdioTransportError (bufferLimitExceeded)

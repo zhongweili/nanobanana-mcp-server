@@ -1,0 +1,24 @@
+# e04 Client.init 0x1002f6af8 and timeout task 0x1003025d0: requestTimeout = 120 s
+# sample: Context 1.0.9 arm64 slice, sha256 2a63884f29d4e352...; llvm-objdump output with own annotations (stub names, strings)
+1002f6b30: bl      0x100a439dc ; -> _swift_defaultActor_initialize
+1002f6b34: mov     w8, #0x78
+1002f6b38: str     x8, [x20, #0x70]
+   ^ 0x78 = 120 stored at +0x70, the first stored property (requestTimeout: Int)
+1003025ec: ldr     x8, [x22, #0x30]
+1003025f0: ldr     x9, [x22, #0x10]
+1003025f4: mov     x10, #0xa7640000
+1003025f8: movk    x10, #0xb6b3, lsl #32
+1003025fc: movk    x10, #0xde0, lsl #48
+100302600: mul     x19, x9, x10
+100302604: umulh   x21, x9, x10
+100302608: mov     x10, #0x589c0000
+10030260c: movk    x10, #0x494c, lsl #32
+100302610: movk    x10, #0xf21f, lsl #48
+100302614: and     x23, x10, x9, asr #63
+100302618: bl      0x100a4187c ; -> _$ss15ContinuousClockVABycfC
+   ^ x9 = requestTimeout; 0x0de0b6b3a7640000 = 1e18 (seconds -> attoseconds of Duration)
+100302788: mov     w8, #0x2
+10030278c: strb    w8, [x21, #0x79]
+100302790: mov     x21, x19
+100302794: bl      0x100a43f7c ; -> _swift_willThrow
+   ^ thrown ClientError case 2 = requestTimedOut
