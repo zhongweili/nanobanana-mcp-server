@@ -21,7 +21,7 @@ from ..core.exceptions import ToolCallError
 from ..services import services_from
 from ..sources import LOCAL
 from ..store import LOCAL_OWNER, PathEscapeError, format_ts, is_valid_image_id, parse_ts
-from .image_common import error_for
+from .image_common import client_reads_resource_links, error_for
 
 if TYPE_CHECKING:
     from ..store import ImageRecord, ImageStore
@@ -160,7 +160,8 @@ async def run_list(ctx: Any, *, local: bool, limit: int, cursor: str | None,
         images = [_object(store, rec, local) for rec in rows]
         next_cursor = encode_cursor(rows[-1]) if more and rows else None
         return ToolResult(
-            content=_content(images, total_count, total_bytes, next_cursor, kind, local),
+            content=_content(images, total_count, total_bytes, next_cursor, kind, local,
+                             resource_links=client_reads_resource_links(ctx)),
             structured_content={
                 "images": images, "next_cursor": next_cursor, "total_count": total_count,
                 "total_bytes": total_bytes, "warnings": [],
@@ -175,19 +176,25 @@ async def run_list(ctx: Any, *, local: bool, limit: int, cursor: str | None,
 
 
 def _content(images: list[dict[str, Any]], total_count: int, total_bytes: int,
-             next_cursor: str | None, kind: str, local: bool) -> list[Any]:
+             next_cursor: str | None, kind: str, local: bool, *,
+             resource_links: bool = True) -> list[Any]:
+    # Without ``resource_links`` (a pre-2025-06-18 client) the URI goes on the text line.
     scope = "" if kind == "all" else f" {kind}"
     lines = [f"{total_count}{scope} image(s) stored, {total_bytes} bytes. "
              f"Showing {len(images)}, newest first."]
     for obj in images:
         line = (f"{obj['image_id']} {obj['kind']} {obj.get('width')}x{obj.get('height')} "
                 f"{obj['created_at']}")
+        if not resource_links:
+            line += f" {obj['uri']}"
         if local and obj.get("path"):
             line += f" {obj['path']}"
         lines.append(line)
     if next_cursor:
         lines.append(f"More: call again with cursor={next_cursor}")
     content: list[Any] = [TextContent(type="text", text="\n".join(lines))]
+    if not resource_links:
+        return content
     for obj in images:
         content.append(ResourceLink(type="resource_link", uri=obj["uri"], name=obj["image_id"],
                                     mime_type=obj["mime_type"], size=obj.get("size_bytes")))

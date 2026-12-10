@@ -35,6 +35,7 @@ from .image_common import (
     ThinkingLevel,
     build_result,
     check_combination,
+    client_reads_resource_links,
     error_for,
     output_schema,
     source_help,
@@ -142,6 +143,7 @@ async def run_generate(
             build_result, services, result, verb="Generated", spec=spec,
             requested_tier=model_tier, request=request, preview=preview, inputs=refs,
             local=local, cost=cost,
+            resource_links=client_reads_resource_links(ctx),
         )
     except Exception as e:
         err = error_for(e)

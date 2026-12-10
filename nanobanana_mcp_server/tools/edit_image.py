@@ -34,6 +34,7 @@ from .image_common import (
     ThinkingLevel,
     build_result,
     check_combination,
+    client_reads_resource_links,
     error_code,
     error_for,
     output_schema,
@@ -122,6 +123,7 @@ async def run_edit(
             build_result, services, result, verb="Edited", spec=spec,
             requested_tier=model_tier, request=request, preview=preview,
             inputs=[source, *refs], local=local, cost=cost,
+            resource_links=client_reads_resource_links(ctx),
         )
     except Exception as e:
         err = error_for(e)

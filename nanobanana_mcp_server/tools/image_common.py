@@ -7,6 +7,8 @@
   whose text block is ``{"error": {code, message, retryable, details}}``.
 * ``build_result``: text summary, one ``resource_link`` per image, then the
   ``preview`` image blocks, plus ``structuredContent`` matching ``output_schema``.
+* ``client_reads_resource_links``: clients on a protocol version without
+  ``resource_link`` get the URI in the text summary instead of the block.
 * Descriptions depend on the profile: the remote profile never mentions paths.
 """
 
@@ -51,6 +53,28 @@ Preview = Literal["thumbnail", "full", "none"]
 EXTREME_ASPECT_RATIOS: Final = ("4:1", "1:4", "8:1", "1:8")
 _RES_RANK: Final = {"1k": 1, "2k": 2, "4k": 3, "8k": 4}
 FULL_PREVIEW_LIMIT: Final = {"local": 8 * 1024 * 1024, "remote": 2 * 1024 * 1024}
+# ``resource_link`` content blocks entered MCP in 2025-06-18. These handshake versions
+# do not define them, and a strict client rejects a result holding an unknown block.
+PROTOCOLS_WITHOUT_RESOURCE_LINKS: Final = frozenset({"2024-11-05", "2025-03-26"})
+
+
+# --- what the connection can read ------------------------------------------------------
+
+
+def client_reads_resource_links(ctx: Any) -> bool:
+    """False only when this request negotiated a protocol version without ``resource_link``.
+
+    Background tasks, 2026-07-28 requests and calls without a request context keep the
+    links: nothing there says the client cannot read them.
+    """
+    if getattr(ctx, "is_background_task", False):
+        return True
+    try:
+        rc = ctx.request_context
+    except (AttributeError, RuntimeError):
+        return True
+    version = getattr(rc, "protocol_version", None)
+    return version not in PROTOCOLS_WITHOUT_RESOURCE_LINKS
 
 
 # --- descriptions (profile dependent) --------------------------------------------------
@@ -327,8 +351,13 @@ def build_result(
     inputs: Sequence[ResolvedSource],
     local: bool,
     cost: dict[str, Any] | None = None,
+    resource_links: bool = True,
 ) -> ToolResult:
-    """Blocking (reads files): run it in a thread. ``cost`` comes from the spend gate."""
+    """Blocking (reads files): run it in a thread. ``cost`` comes from the spend gate.
+
+    ``resource_links`` false (see ``client_reads_resource_links``) leaves the link blocks
+    out and writes each image's URI on its line of the text summary.
+    """
     metas = result.metadata
     warnings = list(result.warnings)
     if result.errors:
@@ -345,6 +374,8 @@ def build_result(
     for obj in images:
         size = f"{obj.get('width')}x{obj.get('height')}"
         line = f"{obj.get('image_id') or '(no handle)'} {size}"
+        if not resource_links and obj.get("uri"):
+            line += f" {obj['uri']}"
         if local and obj.get("path"):
             line += f" {obj['path']}"
         if local and obj.get("output_file"):
@@ -357,7 +388,7 @@ def build_result(
 
     content: list[Any] = [TextContent(type="text", text="\n".join(lines))]
     for obj in images:
-        if obj.get("uri"):
+        if resource_links and obj.get("uri"):
             content.append(ResourceLink(type="resource_link", uri=obj["uri"],
                                         name=obj["image_id"], mime_type=obj["mime_type"],
                                         size=obj.get("size_bytes")))
