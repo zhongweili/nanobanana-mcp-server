@@ -138,6 +138,12 @@ others wait for the result while progress notifications arrive. Either way, wait
 for the result and do not send the same call again while one is running: a
 repeated call is generated and paid for again.
 
+If the client gives up first (a request timeout or a dropped connection, not an
+error result from the tool), the call usually still finishes on the server and
+the images are stored and charged. Call `list_images` with `limit` 5 before
+trying again: if the newest entries are the images you asked for, use those
+handles instead of generating them a second time.
+
 ## Saving into the project (local server)
 
 On a local server (STDIO), every image is stored under the server's image

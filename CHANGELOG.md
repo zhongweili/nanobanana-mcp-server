@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Results for clients on protocol 2024-11-05 or 2025-03-26** no longer contain `resource_link` blocks, which those protocol versions do not define and which made strict clients reject the whole result after the image had been generated and charged. `generate_image`, `edit_image` and `list_images` put each image's `nanobanana://images/{image_id}` URI in the text summary instead. Results for 2025-06-18 and later, `structuredContent` and the tool schemas are unchanged.
+
+### Changed
+- **Docs**: progress notifications go only to clients that send a progress token and do not stop a client's own request timeout. The README and the Skill now say that a call the client gave up on still finishes and is charged, and to check `list_images` before repeating it.
+
 ## [0.6.0] - 2026-12-09
 
 **Breaking: new tool surface.** Agents that read `tools/list` adapt by themselves; anything that hard-codes 0.4/0.5 tool or parameter names needs updating. See [docs/MIGRATION-0.6.md](docs/MIGRATION-0.6.md). `NANOBANANA_COMPAT=0.4` serves the old tools on the new engine until 1.0.0, and `uvx nanobanana-mcp-server@0.4.7` pins the previous release on PyPI (0.4.8 and 0.5.0 were never published there). Environment variables and the default image folder are unchanged.

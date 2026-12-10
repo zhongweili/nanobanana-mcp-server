@@ -23,7 +23,7 @@ mcp-name: io.github.zhongweili/nanobanana-mcp-server
 
 - **Handles, not hidden state.** Every result image gets an `image_id` (`img_` plus 26 characters). Pass it to `edit_image` or `reference_images` in any later call, in any conversation. Local file paths (and, if enabled, `https://` URLs) work as sources too and are imported on first use.
 - **Typed arguments.** Tiers, resolutions, aspect ratios, thinking levels and previews are enums; an invalid or unsupported combination is an error that says which tier supports it, never a silent fallback.
-- **Structured results.** Each call returns a short text summary, a `resource_link` per image (`nanobanana://images/{image_id}`), an inline 512px thumbnail by default, and `structuredContent` with handles, paths, model, request and cost.
+- **Structured results.** Each call returns a short text summary, a `resource_link` per image (`nanobanana://images/{image_id}`), an inline 512px thumbnail by default, and `structuredContent` with handles, paths, model, request and cost. `resource_link` blocks entered MCP in protocol version 2025-06-18; a client that negotiates an older version (2024-11-05 or 2025-03-26) gets each image's URI in the text summary instead, because such a client may reject a result that holds a block type it does not know.
 - **Spend guard.** Costs are estimated before Gemini is called; expensive calls need the user's confirmation and daily limits cannot be bypassed by any argument.
 - **MCP 2026-07-28 and older clients.** One process serves the stateless 2026-07-28 protocol and the handshake protocol up to 2025-11-25. Long calls can run as MCP Tasks (optional extra).
 
@@ -230,7 +230,7 @@ uvx --from 'nanobanana-mcp-server[tasks]@latest' nanobanana-mcp-server
 | Extra not installed, or `NANOBANANA_TASKS=off` | Every call runs inline, exactly as without Tasks |
 | Older-protocol clients, clients without the extension, `NANOBANANA_COMPAT=0.4` | Always inline |
 
-Inline calls send a progress notification when each image starts and finishes (`Generating image 2 of 4`), which keeps clients from timing out. Cancelling a call or task stops images that have not started yet and refunds the reservation. Without Tasks a dropped connection means the client resends and the images are generated, and paid for, again.
+Inline calls report progress when each image starts and finishes (`Generating image 2 of 4`), but only to clients that ask for it with a progress token, and whether progress extends a client's request timeout is up to the client. Some clients never ask and give up after a fixed time (120 seconds in one we examined), which a `pro` or `nb3` call, a high resolution or several images can exceed. A client that gives up without cancelling does not stop the call: the images are still generated, stored and charged. Look for them with `list_images` before sending the same call again. Cancelling a call or task stops images that have not started yet and refunds the reservation. Without Tasks a dropped connection means the client resends and the images are generated, and paid for, again.
 
 ## HTTP transport
 

@@ -58,7 +58,9 @@ that support it. 0.4 silently ignored or changed such values.
 `parent_relationships` and more. 0.6 returns:
 
 1. a two- or three-line text summary with each `image_id` (and file path locally);
-2. a `resource_link` per image: `nanobanana://images/{image_id}`;
+2. a `resource_link` per image: `nanobanana://images/{image_id}` (clients that
+   negotiate a protocol version older than 2025-06-18, which has no
+   `resource_link`, get the URI in the text summary instead);
 3. a preview image per image (512px JPEG thumbnail by default);
 4. `structuredContent` (declared as the tool's `outputSchema`):
    `images[]` (`image_id`, `uri`, `mime_type`, `width`, `height`, `size_bytes`,
