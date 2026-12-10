@@ -1,7 +1,7 @@
 # Nano Banana MCP Server 🍌
 
 > [!IMPORTANT]
-> **0.6.0 changes the tools.** `generate_image` now only generates and the new `edit_image` edits; images are referenced by `image_id` handles; `upload_file`, `show_output_stats`, `maintenance` and the six MCP prompts are gone, replaced by `list_images`, `delete_images`, `list_models` and a companion Skill. Environment variables and the default image folder are unchanged. Agents that read `tools/list` adapt by themselves; scripts, prompts or Skills that hard-code the 0.4 parameter names need [the migration guide](docs/MIGRATION-0.6.md). Two ways to keep the old behaviour for now: set `NANOBANANA_COMPAT=0.4` (serves the 0.4 tools on the 0.6 engine, removed in 1.0), or pin `uvx nanobanana-mcp-server@0.5`.
+> **0.6.0 changes the tools.** `generate_image` now only generates and the new `edit_image` edits; images are referenced by `image_id` handles; `upload_file`, `show_output_stats`, `maintenance` and the six MCP prompts are gone, replaced by `list_images`, `delete_images`, `list_models` and a companion Skill. Environment variables and the default image folder are unchanged. Agents that read `tools/list` adapt by themselves; scripts, prompts or Skills that hard-code the 0.4 parameter names need [the migration guide](docs/MIGRATION-0.6.md). Two ways to keep the old behaviour for now: set `NANOBANANA_COMPAT=0.4` (serves the 0.4 tools on the 0.6 engine, removed in 1.0), or pin `uvx nanobanana-mcp-server@0.4.7`.
 
 An **MCP (Model Context Protocol)** server that lets agents generate and edit images with Google's **Gemini** image models: Nano Banana 2 (Gemini 3.1 Flash Image, the default), Nano Banana Pro (Gemini 3 Pro Image) and Nano Banana (Gemini 2.5 Flash Image).
 

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.6.0] - 2026-12-09
 
-**Breaking: new tool surface.** Agents that read `tools/list` adapt by themselves; anything that hard-codes 0.4/0.5 tool or parameter names needs updating. See [docs/MIGRATION-0.6.md](docs/MIGRATION-0.6.md). `NANOBANANA_COMPAT=0.4` serves the old tools on the new engine until 1.0.0, and `uvx nanobanana-mcp-server@0.5` pins the previous release. Environment variables and the default image folder are unchanged.
+**Breaking: new tool surface.** Agents that read `tools/list` adapt by themselves; anything that hard-codes 0.4/0.5 tool or parameter names needs updating. See [docs/MIGRATION-0.6.md](docs/MIGRATION-0.6.md). `NANOBANANA_COMPAT=0.4` serves the old tools on the new engine until 1.0.0, and `uvx nanobanana-mcp-server@0.4.7` pins the previous release on PyPI (0.4.8 and 0.5.0 were never published there). Environment variables and the default image folder are unchanged.
 
 ### Added
 - **Five typed tools**: `generate_image` (generation only), `edit_image` (new; never modifies the original), `list_images`, `delete_images` (dry run by default) and `list_models`. Tier, resolution, aspect ratio, thinking level and preview are enums; invalid values and unsupported combinations are errors (`invalid_argument`, `unsupported_combination`) instead of silent fallbacks.
@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.5.0] - 2026-11-30
 
+Never published to PyPI; its changes ship in 0.6.0.
+
 Tool names, parameters and results are unchanged from 0.4.8. 0.6.0 will change the tool surface; this release warns about the parts that go away.
 
 ### Added
@@ -78,6 +80,8 @@ Tool names, parameters and results are unchanged from 0.4.8. 0.6.0 will change t
 - **Dev tooling**: `ruff` and `mypy` are in the default `dev` dependency group, so `uv sync` installs them.
 
 ## [0.4.8] - 2026-11-30
+
+Never published to PyPI; its changes ship in 0.6.0.
 
 ### Changed
 - **Default save location for NB2 and Pro**: When `output_path` is omitted, NB2 and Pro images (generated or edited) are now saved directly in `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`), next to Flash images, with a `_thumb.jpeg` thumbnail beside each one. They are never deleted automatically. Until 0.4.7 these images went to `IMAGE_OUTPUT_DIR/temp_images/` and were deleted once they were an hour old, the next time the server started or the image store was read.
