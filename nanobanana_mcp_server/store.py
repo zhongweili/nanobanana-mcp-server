@@ -756,6 +756,11 @@ _EXT_FOR_MIME: Final = {
 }
 
 
+def extension_for_mime(mime: str) -> str:
+    """File extension (with the dot) for image bytes of ``mime``; ``.bin`` if unknown."""
+    return _EXT_FOR_MIME.get(mime, ".bin")
+
+
 def _slug(text: str | None, limit: int = 40) -> str:
     words = re.findall(r"[a-z0-9]+", (text or "").lower())
     slug = "-".join(words)[:limit].strip("-")
@@ -981,7 +986,7 @@ class ImageStore:
         image_id = new_image_id()
         created = self.clock()
         local = created.astimezone()
-        name = f"{local:%H%M%S}-{_slug(prompt)}-{image_id[-6:]}{_EXT_FOR_MIME.get(mime, '.bin')}"
+        name = f"{local:%H%M%S}-{_slug(prompt)}-{image_id[-6:]}{extension_for_mime(mime)}"
         key = f"{local:%Y-%m-%d}/{name}"
         self.blobs.write_bytes(key, data)
         rec = ImageRecord(

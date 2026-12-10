@@ -159,12 +159,13 @@ Everything lives under `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`):
 
 ```text
 ~/nanobanana-images/
-  nb2_20261201_103301_…png                    # generated and edited images
+  nb2_20261201_103301_….jpg                   # generated and edited images
   2026-12-01/103301-a-fox-7K3M9Q.png          # managed copies (output_path, imported sources)
   .nanobanana/state.db                        # SQLite: handles, metadata, spend ledger, model status
   .nanobanana/thumbs/img_….jpg                # 512px thumbnails
 ```
 
+- The server names files by what Gemini returned (`.png`, `.jpg` or `.webp`), and `images[].mime_type` says the same.
 - Each result's `images[].path` is the stored file; `images[].output_file` is the extra copy written to `output_path`.
 - **`output_path`** (local only) must be absolute or start with `~`, end in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` (or in `/` for a directory), and be inside the allowed directories. Existing files are never overwritten; a numbered name is used instead.
 - **Stored copies accumulate.** With `output_path` the server still keeps its own copy in `IMAGE_OUTPUT_DIR` (the handle points at it), so every image takes space twice, and by default nothing expires. Set `NANOBANANA_RETENTION_DAYS` (for example `30`) to delete generated and edited images, their stored copies and handles after that many days (checked at startup and hourly), or remove them with `delete_images`. Files written to `output_path` are never deleted by the server, and imported sources never expire.

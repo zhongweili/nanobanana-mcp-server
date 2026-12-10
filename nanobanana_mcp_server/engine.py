@@ -36,7 +36,7 @@ from .core.exceptions import (
     ValidationError,
 )
 from .models import ModelStatusBook
-from .store import PathEscapeError
+from .store import PathEscapeError, extension_for_mime
 from .utils.image_utils import thumbnail_bytes, validate_image_format
 from .utils.validation_utils import resolve_output_path, validate_aspect_ratio_string
 
@@ -341,7 +341,6 @@ class ImageEngine:
             "negative_prompt": negative_prompt,
             "system_instruction": system_instruction,
             "aspect_ratio": aspect_ratio,
-            "mime_type": f"image/{cfg.default_image_format}",
             "synthid_watermark": True,
             "parent_ids": list(parent_ids),
         }
@@ -423,7 +422,6 @@ class ImageEngine:
             "instruction": instruction,
             "parent_file_id": source.file_id,
             "source_mime_type": source.mime_type,
-            "result_mime_type": f"image/{cfg.default_image_format}",
             "synthid_watermark": True,
             "aspect_ratio": aspect_ratio,
             "parent_ids": list(parent_ids),
@@ -496,12 +494,10 @@ class ImageEngine:
             if not successes:
                 raise result.errors[0]
 
-            fmt = str(getattr(target.client.gemini_config, "default_image_format", "png"))
             result.images, decode_errors = await asyncio.to_thread(
                 self._persist_all,
                 successes,
                 base_meta,
-                fmt,
                 output_path,
                 kind,
                 prompt,
@@ -615,7 +611,6 @@ class ImageEngine:
         self,
         successes: list[tuple[int, list[bytes]]],
         base_meta: dict[str, Any],
-        fmt: str,
         output_path: str | None,
         kind: str,
         prompt: str,
@@ -627,36 +622,44 @@ class ImageEngine:
         Every image is decoded before any is written: an unreadable one becomes an
         error of its own and is skipped, so a bad image never leaves the good ones
         of the same call half-stored or the whole call failed after a write.
+
+        The MIME type, and the extension of a generated file name, come from the
+        bytes: Gemini does not promise a format. A file name given in
+        ``output_path`` is used as the caller wrote it.
         """
-        decoded: list[tuple[int, int, bytes, tuple[int, int]]] = []
+        decoded: list[tuple[int, int, bytes, tuple[int, int], str]] = []
         errors: list[Exception] = []
         for response_index, blobs in successes:
             for image_index, data in enumerate(blobs, start=1):
                 try:
-                    size = _image_size(data)
+                    size, mime = _probe_bytes(data)
                 except ImageProcessingError as e:
                     logger.error(f"Response {response_index} image {image_index}: {e}")
                     errors.append(e)
                     continue
-                decoded.append((response_index, image_index, data, size))
+                decoded.append((response_index, image_index, data, size, mime))
 
         images: list[EngineImage] = []
-        for overall, (response_index, image_index, data, size) in enumerate(decoded, start=1):
+        for overall, (response_index, image_index, data, size, mime) in enumerate(decoded, start=1):
             meta = dict(base_meta)
             meta.update({"response_index": response_index, "image_index": image_index})
             if meta.get("type") == "edit":
                 meta["edit_index"] = overall
+                meta["result_mime_type"] = mime
+            else:
+                meta["mime_type"] = mime
             ts = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
             digest = hashlib.md5(data, usedforsecurity=False).hexdigest()[:8]
             # A random suffix: two calls in the same second returning the same bytes
             # must not write (and replace) the same file, nor share it between handles.
             unique = secrets.token_hex(4)
-            default_name = f"{name_for(response_index, image_index, digest, ts)}_{unique}.{fmt}"
+            stem = f"{name_for(response_index, image_index, digest, ts)}_{unique}"
+            default_name = stem + extension_for_mime(mime)
             images.append(
                 self._persist_one(
                     data,
                     meta,
-                    fmt,
+                    mime=mime,
                     size=size,
                     output_path=output_path,
                     default_name=default_name,
@@ -672,8 +675,8 @@ class ImageEngine:
         self,
         data: bytes,
         meta: dict[str, Any],
-        fmt: str,
         *,
+        mime: str,
         size: tuple[int, int],
         output_path: str | None,
         default_name: str,
@@ -703,7 +706,7 @@ class ImageEngine:
             preview = MCPImage(data=thumbnail_bytes(data, size=THUMBNAIL_SIZE), format="jpeg")
         except (ImageProcessingError, OSError) as e:
             logger.warning(f"Thumbnail creation failed, using full image: {e}")
-            preview = MCPImage(data=data, format=fmt)
+            preview = MCPImage(data=data, format=mime.partition("/")[2])
 
         meta.update(
             {
@@ -845,12 +848,15 @@ def _check_count(n: int) -> None:
         raise ValidationError(f"n must be a positive integer, got {n!r}")
 
 
-def _image_size(data: bytes) -> tuple[int, int]:
-    """Size of fully decoded image bytes; ``ImageProcessingError`` if they are unreadable."""
+def _probe_bytes(data: bytes) -> tuple[tuple[int, int], str]:
+    """Size and MIME type of fully decoded image bytes.
+
+    ``ImageProcessingError`` if they are unreadable.
+    """
     try:
         with PILImage.open(BytesIO(data)) as im:
             im.load()
-            return im.size
+            return im.size, PILImage.MIME.get(im.format or "", "application/octet-stream")
     except Exception as e:
         raise ImageProcessingError(f"Gemini returned unreadable image data: {e}") from e
 

@@ -295,7 +295,7 @@ class NanoBanana3Config(NanoBanana2Config):
 
     model_name: str = "gemini-nano-banana-3"
     max_resolution: int = 8192  # 8K
-    request_timeout: int = 120  # 8K output
+    request_timeout: int = 300  # 8K output; same as models.toml's timeout_s for nb3
     thinking_default: bool = False
     THINKING_LEVELS: ClassVar[dict[str, str]] = {"low": "MINIMAL", "high": "HIGH"}
     vertex_global_only: ClassVar[bool] = True
