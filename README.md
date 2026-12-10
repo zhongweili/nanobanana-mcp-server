@@ -165,7 +165,7 @@ Everything lives under `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`):
   .nanobanana/thumbs/img_….jpg                # 512px thumbnails
 ```
 
-- The server names files by what Gemini returned (`.png`, `.jpg` or `.webp`), and `images[].mime_type` says the same.
+- The server names files by what Gemini returned (`.png`, `.jpg` or `.webp`), and `images[].mime_type` says the same. A file name you give in `output_path` is kept as written, without conversion; if its extension does not match the image, the result's `warnings` says so.
 - Each result's `images[].path` is the stored file; `images[].output_file` is the extra copy written to `output_path`.
 - **`output_path`** (local only) must be absolute or start with `~`, end in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` (or in `/` for a directory), and be inside the allowed directories. Existing files are never overwritten; a numbered name is used instead.
 - **Stored copies accumulate.** With `output_path` the server still keeps its own copy in `IMAGE_OUTPUT_DIR` (the handle points at it), so every image takes space twice, and by default nothing expires. Set `NANOBANANA_RETENTION_DAYS` (for example `30`) to delete generated and edited images, their stored copies and handles after that many days (checked at startup and hourly), or remove them with `delete_images`. Files written to `output_path` are never deleted by the server, and imported sources never expire.

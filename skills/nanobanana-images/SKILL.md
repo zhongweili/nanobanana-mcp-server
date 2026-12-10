@@ -161,6 +161,9 @@ generate_image(prompt="App icon: a stylised banana on a deep blue rounded square
   ending in `/` is a directory. With `n` above 1 the later images get numbered names.
 - Existing files are never overwritten: a numbered name is used instead. Read the
   actual location from `images[].output_file` and report that to the user.
+- The image is not converted to match the file name. If `warnings` says the
+  extension differs from the real format, tell the user (`images[].mime_type`
+  is the real one).
 - The handle still points at the stored copy, which stays in the image
   directory. Without retention those stored copies accumulate; clean them up with
   `delete_images` when the user asks. The file at `output_path` is never deleted

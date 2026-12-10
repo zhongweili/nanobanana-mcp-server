@@ -507,6 +507,9 @@ class ImageEngine:
             result.errors.extend(decode_errors)
             if not result.images:
                 raise result.errors[0]
+            if output_path:
+                result.warnings.extend(filter(None, (
+                    _extension_mismatch(image.metadata) for image in result.images)))
         except BaseException as e:
             self._progress_end(op_id, error=e)
             raise
@@ -625,7 +628,8 @@ class ImageEngine:
 
         The MIME type, and the extension of a generated file name, come from the
         bytes: Gemini does not promise a format. A file name given in
-        ``output_path`` is used as the caller wrote it.
+        ``output_path`` is used as the caller wrote it; ``_run`` warns when its
+        extension does not match the bytes.
         """
         decoded: list[tuple[int, int, bytes, tuple[int, int], str]] = []
         errors: list[Exception] = []
@@ -846,6 +850,22 @@ def _record(book: ModelStatusBook, model_id: str, **kwargs: Any) -> None:
 def _check_count(n: int) -> None:
     if isinstance(n, bool) or not isinstance(n, int) or n < 1:
         raise ValidationError(f"n must be a positive integer, got {n!r}")
+
+
+def _extension_mismatch(meta: Mapping[str, Any]) -> str | None:
+    """Warning for a written file whose extension does not match its bytes, else None.
+
+    Only a file name the caller chose can mismatch: generated names follow the bytes.
+    """
+    path = str(meta["full_path"])
+    mime = meta.get("mime_type") or meta.get("result_mime_type") or ""
+    suffix = os.path.splitext(path)[1].lower()
+    if (".jpg" if suffix == ".jpeg" else suffix) == extension_for_mime(mime):
+        return None
+    return (
+        f"{path} ends in {suffix}, but the image Gemini returned is {mime}. The file was "
+        "written under that name without conversion."
+    )
 
 
 def _probe_bytes(data: bytes) -> tuple[tuple[int, int], str]:

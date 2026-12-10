@@ -8,7 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
-- **JPEG results are no longer saved as `.png`.** Generated and edited files named by the server (the default folder, or an `output_path` directory) now take their extension from the image bytes, and the reported MIME type matches. A file name you give in `output_path` is used as written, whatever format Gemini returns. Existing files and records are not renamed.
+- **JPEG results are no longer saved as `.png`.** Generated and edited files named by the server (the default folder, or an `output_path` directory) now take their extension from the image bytes, and the reported MIME type matches. A file name you give in `output_path` is still used as written, without conversion; if its extension does not match the image, the result's `warnings` now says so. Existing files and records are not renamed.
 - **The Nano Banana 3 config default for `request_timeout`** is 300 s, the value the model registry already applied.
 - **Results for clients on protocol 2024-11-05 or 2025-03-26** no longer contain `resource_link` blocks, which those protocol versions do not define and which made strict clients reject the whole result after the image had been generated and charged. `generate_image`, `edit_image` and `list_images` put each image's `nanobanana://images/{image_id}` URI in the text summary instead. Results for 2025-06-18 and later, `structuredContent` and the tool schemas are unchanged.
 
