@@ -127,4 +127,5 @@ OAuth、Keychain、反馈、更新相关的文件没有读。
 3. **读过跳过范围内的文件名。** 编造检查时用 `grep -l` 在源码里找 ImageIO 的使用位置，命中了反馈功能的两个文件名；没有打开这两个文件。
 4. **在仓库里建过一个临时测试文件。** `tests/contract/test_tmp_probe_old_protocol.py` 用来实测四个握手版本的返回内容，跑完就删了，从未提交；输出抄在 `evidence/e13-nanobanana-old-protocol-probe.txt`。
 5. **REA 的安装。** 用 mise 里已有的 Node 24.22.3，把 `rea-agents@7.1.0` 装进 `/Volumes/SSD/scratch/T-P11-016/rea/`；没有全局安装，没有跑 `rea setup`，没有用 MCP，没有写任何全局配置。
-6. **租约。** 没有领 `build-heavy`、`berth-vm`、`screen-ui`。`build-light` 领过，用来建虚拟环境和跑测试，都已归还。
+6. **租约。** 没有领 `build-heavy`、`berth-vm`、`screen-ui`。`build-light` 领过两次（建虚拟环境、B 阶段跑测试），都已归还。
+   第 4 点那次旧协议实测（4 个用例，0.49 秒）跑的时候没有领号，是疏漏。
