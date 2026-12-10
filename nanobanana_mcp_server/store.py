@@ -753,6 +753,9 @@ _EXT_FOR_MIME: Final = {
     "image/jpeg": ".jpg",
     "image/webp": ".webp",
     "image/gif": ".gif",
+    "image/bmp": ".bmp",
+    "image/tiff": ".tiff",
+    "image/mpo": ".jpg",  # a JPEG carrying extra frames
 }
 
 
@@ -768,8 +771,11 @@ def _slug(text: str | None, limit: int = 40) -> str:
 
 
 # ``store_bytes`` names: ``YYYY-MM-DD/HHMMSS-<slug>-<last 6 of image_id><ext>``.
+_MANAGED_SUFFIXES: Final = "|".join(
+    sorted(re.escape(ext) for ext in {*_EXT_FOR_MIME.values(), ".bin"})
+)
 _MANAGED_KEY_RE: Final = re.compile(
-    r"^\d{4}-\d{2}-\d{2}/\d{6}-[a-z0-9-]+-([0-9A-HJKMNP-TV-Z]{6})\.(?:png|jpg|webp|gif|bin)$"
+    rf"^\d{{4}}-\d{{2}}-\d{{2}}/\d{{6}}-[a-z0-9-]+-([0-9A-HJKMNP-TV-Z]{{6}})(?:{_MANAGED_SUFFIXES})$"
 )
 
 

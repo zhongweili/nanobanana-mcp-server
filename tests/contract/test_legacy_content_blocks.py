@@ -138,6 +138,24 @@ async def test_list_images_follows_the_negotiated_version(
         assert "nanobanana://" not in text.text
 
 
+def without_per_call_values(content: dict[str, Any]) -> dict[str, Any]:
+    """``structuredContent`` minus what differs between two identical calls.
+
+    The handle and what is derived from it (URI, file name) are checked against
+    each other first; ``created_at`` only has to be set.
+    """
+    images = []
+    for image in content["images"]:
+        image = dict(image)
+        uri_of(image)
+        handle = image.pop("image_id")
+        del image["uri"]
+        assert image.pop("path").endswith(f"-{handle[-6:]}.png")
+        assert image.pop("created_at")
+        images.append(image)
+    return {**content, "images": images}
+
+
 @pytest.mark.parametrize("version", WITHOUT_LINKS)
 async def test_structured_content_is_the_same_with_and_without_links(
     app_server: FastMCP, fake_backend: FakeImageService, monkeypatch: pytest.MonkeyPatch,
@@ -148,8 +166,8 @@ async def test_structured_content_is_the_same_with_and_without_links(
     async with client_for(app_server, "2025-11-25", monkeypatch) as client:
         new = await client.call_tool("generate_image", {"prompt": "a red cube"})
 
-    assert set(old.structured_content) == set(new.structured_content)
-    assert set(old.structured_content["images"][0]) == set(new.structured_content["images"][0])
+    assert without_per_call_values(old.structured_content) == without_per_call_values(
+        new.structured_content)
 
 
 # --- the decision itself -----------------------------------------------------------------------

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import io
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from fastmcp import Client
 from PIL import Image as PILImage
 import pytest
 
+from nanobanana_mcp_server import engine as engine_module
 from nanobanana_mcp_server.config.settings import ModelTier, NanoBanana3Config
 from nanobanana_mcp_server.core.exceptions import ImageProcessingError
 from nanobanana_mcp_server.engine import InputImage
@@ -23,7 +25,12 @@ FORMATS = [("PNG", ".png", "image/png"), ("JPEG", ".jpg", "image/jpeg"),
 
 def _bytes(fmt: str) -> bytes:
     buf = io.BytesIO()
-    PILImage.new("RGB", (8, 8), (10, 120, 200)).save(buf, format=fmt)
+    image = PILImage.new("RGB", (8, 8), (10, 120, 200))
+    if fmt == "MPO":  # a JPEG with a second frame in an MPF segment
+        second = PILImage.new("RGB", (8, 8), (200, 120, 10))
+        image.save(buf, format=fmt, save_all=True, append_images=[second])
+    else:
+        image.save(buf, format=fmt)
     return buf.getvalue()
 
 
@@ -113,10 +120,45 @@ async def test_unknown_bytes_are_rejected_and_nothing_is_written(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_readable_but_unlisted_format_is_not_labelled_png(tmp_path: Path) -> None:
-    meta = await _run(_services(tmp_path, _bytes("BMP")), "generate")
+    meta = await _run(_services(tmp_path, _bytes("PPM")), "generate")
 
     assert Path(meta["full_path"]).suffix == ".bin"
-    assert meta["mime_type"] == "image/bmp"
+    assert meta["mime_type"] == "image/x-portable-anymap"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_store", [True, False])
+@pytest.mark.parametrize(
+    ("fmt", "ext", "mime"),
+    [("BMP", ".bmp", "image/bmp"), ("TIFF", ".tiff", "image/tiff"),
+     ("MPO", ".jpg", "image/mpo")],
+)
+async def test_formats_gemini_is_not_expected_to_send_still_get_a_real_extension(
+    tmp_path: Path, with_store: bool, fmt: str, ext: str, mime: str
+) -> None:
+    data = _bytes(fmt)
+    services = _services(tmp_path, data, with_store=with_store)
+
+    meta = await _run(services, "generate")
+
+    assert Path(meta["full_path"]).suffix == ext
+    assert Path(meta["full_path"]).read_bytes() == data
+    assert meta["mime_type"] == mime
+
+
+@pytest.mark.parametrize("fmt", ["BMP", "TIFF", "MPO"])
+def test_the_stores_own_copy_of_those_formats_is_deleted_with_its_handle(
+    tmp_path: Path, fmt: str
+) -> None:
+    store = ImageStore.open(tmp_path / "out")
+    rec = store.store_bytes(_bytes(fmt), kind="imported")
+    path = tmp_path / "out" / rec.storage_key
+
+    report = store.delete_images([rec.image_id], dry_run=False)
+
+    assert report.deleted == [rec.image_id]
+    assert report.files_kept == []
+    assert not path.exists()
 
 
 def test_nb3_class_default_timeout_matches_the_registry() -> None:
@@ -144,7 +186,7 @@ async def _warnings(
     ("fmt", "name", "mime"),
     [("JPEG", "icon.png", "image/jpeg"), ("PNG", "icon.jpg", "image/png"),
      ("WEBP", "icon.jpeg", "image/webp"), ("JPEG", "icon.gif", "image/jpeg"),
-     ("BMP", "icon.png", "image/bmp")],
+     ("BMP", "icon.png", "image/bmp"), ("JPEG", "ICON.PNG", "image/jpeg")],
 )
 async def test_warns_when_the_callers_extension_does_not_match_the_bytes(
     tmp_path: Path, operation: str, fmt: str, name: str, mime: str
@@ -164,7 +206,7 @@ async def test_warns_when_the_callers_extension_does_not_match_the_bytes(
 @pytest.mark.parametrize(
     ("fmt", "name"),
     [("PNG", "icon.png"), ("JPEG", "icon.jpg"), ("JPEG", "icon.jpeg"),
-     ("JPEG", "ICON.JPG"), ("WEBP", "icon.webp")],
+     ("JPEG", "ICON.JPG"), ("PNG", "ICON.PNG"), ("WEBP", "icon.webp"), ("MPO", "icon.jpg")],
 )
 async def test_no_warning_when_the_callers_extension_matches(
     tmp_path: Path, fmt: str, name: str
@@ -186,6 +228,42 @@ async def test_each_mismatched_file_is_named_in_its_own_warning(tmp_path: Path) 
     assert len(warnings) == 2
     assert str((tmp_path / "out.png").resolve()) in warnings[0]
     assert str((tmp_path / "out_2.png").resolve()) in warnings[1]
+
+
+@pytest.mark.asyncio
+async def test_after_a_name_collision_the_warning_names_the_file_actually_written(
+    tmp_path: Path,
+) -> None:
+    taken = tmp_path / "icon.png"
+    taken.write_bytes(b"the caller's own file")
+
+    warnings = await _warnings(tmp_path, "JPEG", output_path=str(taken))
+
+    written = (tmp_path / "icon-1.png").resolve()
+    assert len(warnings) == 1
+    assert warnings[0].startswith(f"{written} ends in .png")
+    assert written.read_bytes() == _bytes("JPEG")
+    assert taken.read_bytes() == b"the caller's own file"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("fmt", "ext", "mime"), FORMATS)
+async def test_preview_falls_back_to_the_full_image_in_its_own_format(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fmt: str, ext: str, mime: str
+) -> None:
+    def no_thumbnail(*args: Any, **kwargs: Any) -> bytes:
+        raise OSError("no thumbnail")
+
+    monkeypatch.setattr(engine_module, "thumbnail_bytes", no_thumbnail)
+    data = _bytes(fmt)
+    services = _services(tmp_path, data)
+
+    result = await services.engine.generate(tier=ModelTier.NB2, prompt="a fox")
+
+    (image,) = result.images
+    preview = image.preview.to_image_content()
+    assert preview.mime_type == mime
+    assert base64.b64decode(preview.data) == data
 
 
 @pytest.mark.asyncio
