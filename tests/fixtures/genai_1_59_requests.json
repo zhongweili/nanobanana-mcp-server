@@ -1,0 +1,666 @@
+{
+ "flash/api_key/edit_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inlineData": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mimeType": "image/png"
+       }
+      },
+      {
+       "text": "make it blue"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 60.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent"
+ },
+ "flash/api_key/gen_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "text": "a cat"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 60.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-image:generateContent"
+ },
+ "flash/vertex/edit_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inline_data": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mime_type": "image/png"
+       }
+      },
+      {
+       "text": "make it blue"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 60.0,
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash-image:generateContent"
+ },
+ "flash/vertex/gen_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "text": "a cat"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 60.0,
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini-2.5-flash-image:generateContent"
+ },
+ "nb2/api_key/edit_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inlineData": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mimeType": "image/png"
+       }
+      },
+      {
+       "text": "make it blue\n\nMaintain the original image's quality and style. Make precise, high-quality edits."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ],
+    "thinkingConfig": {
+     "thinking_level": "HIGH"
+    }
+   }
+  },
+  "timeout": 60.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent"
+ },
+ "nb2/api_key/gen_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "imageSize": "1K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ],
+    "thinkingConfig": {
+     "thinking_level": "HIGH"
+    }
+   }
+  },
+  "timeout": 60.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent"
+ },
+ "nb2/api_key/gen_full": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inlineData": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mimeType": "image/png"
+       }
+      },
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details.\n\nAvoid: dogs"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "aspectRatio": "16:9",
+     "imageSize": "2K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ],
+    "thinkingConfig": {
+     "thinking_level": "LOW"
+    }
+   },
+   "tools": [
+    {
+     "googleSearch": {}
+    }
+   ]
+  },
+  "timeout": 60.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-image:generateContent"
+ },
+ "nb2/vertex/edit_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inline_data": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mime_type": "image/png"
+       }
+      },
+      {
+       "text": "make it blue\n\nMaintain the original image's quality and style. Make precise, high-quality edits."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ],
+    "thinkingConfig": {
+     "thinking_level": "HIGH"
+    }
+   }
+  },
+  "timeout": 60.0,
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini-3.1-flash-image:generateContent"
+ },
+ "nb2/vertex/gen_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "imageSize": "1K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ],
+    "thinkingConfig": {
+     "thinking_level": "HIGH"
+    }
+   }
+  },
+  "timeout": 60.0,
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini-3.1-flash-image:generateContent"
+ },
+ "nb2/vertex/gen_full": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inline_data": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mime_type": "image/png"
+       }
+      },
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details.\n\nAvoid: dogs"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "aspectRatio": "16:9",
+     "imageSize": "2K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ],
+    "thinkingConfig": {
+     "thinking_level": "LOW"
+    }
+   },
+   "tools": [
+    {
+     "googleSearch": {}
+    }
+   ]
+  },
+  "timeout": 60.0,
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini-3.1-flash-image:generateContent"
+ },
+ "nb3/api_key/edit_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inlineData": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mimeType": "image/png"
+       }
+      },
+      {
+       "text": "make it blue\n\nMaintain the original image's quality and style. Make precise, high-quality edits."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 300.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent"
+ },
+ "nb3/api_key/gen_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "imageSize": "1K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 300.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent"
+ },
+ "nb3/api_key/gen_full": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inlineData": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mimeType": "image/png"
+       }
+      },
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details.\n\nAvoid: dogs"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "aspectRatio": "16:9",
+     "imageSize": "2K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ],
+    "thinkingConfig": {
+     "thinking_level": "MINIMAL"
+    }
+   },
+   "tools": [
+    {
+     "googleSearch": {}
+    }
+   ]
+  },
+  "timeout": 300.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-nano-banana-3:generateContent"
+ },
+ "nb3/vertex/edit_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inline_data": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mime_type": "image/png"
+       }
+      },
+      {
+       "text": "make it blue\n\nMaintain the original image's quality and style. Make precise, high-quality edits."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 300.0,
+  "url": "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google/models/gemini-nano-banana-3:generateContent"
+ },
+ "nb3/vertex/gen_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "imageSize": "1K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 300.0,
+  "url": "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google/models/gemini-nano-banana-3:generateContent"
+ },
+ "nb3/vertex/gen_full": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inline_data": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mime_type": "image/png"
+       }
+      },
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details.\n\nAvoid: dogs"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "aspectRatio": "16:9",
+     "imageSize": "2K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ],
+    "thinkingConfig": {
+     "thinking_level": "MINIMAL"
+    }
+   },
+   "tools": [
+    {
+     "googleSearch": {}
+    }
+   ]
+  },
+  "timeout": 300.0,
+  "url": "https://aiplatform.googleapis.com/v1beta1/projects/p/locations/global/publishers/google/models/gemini-nano-banana-3:generateContent"
+ },
+ "pro/api_key/edit_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inlineData": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mimeType": "image/png"
+       }
+      },
+      {
+       "text": "make it blue\n\nMaintain the original image's quality and style. Make precise, high-quality edits."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 90.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent"
+ },
+ "pro/api_key/gen_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "imageSize": "1K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 90.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent"
+ },
+ "pro/api_key/gen_full": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inlineData": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mimeType": "image/png"
+       }
+      },
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details.\n\nAvoid: dogs"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "aspectRatio": "16:9",
+     "imageSize": "2K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   },
+   "tools": [
+    {
+     "googleSearch": {}
+    }
+   ]
+  },
+  "timeout": 90.0,
+  "url": "https://generativelanguage.googleapis.com/v1beta/models/gemini-3-pro-image:generateContent"
+ },
+ "pro/vertex/edit_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inline_data": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mime_type": "image/png"
+       }
+      },
+      {
+       "text": "make it blue\n\nMaintain the original image's quality and style. Make precise, high-quality edits."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 90.0,
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini-3-pro-image:generateContent"
+ },
+ "pro/vertex/gen_default": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details."
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "imageSize": "1K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   }
+  },
+  "timeout": 90.0,
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini-3-pro-image:generateContent"
+ },
+ "pro/vertex/gen_full": {
+  "body": {
+   "contents": [
+    {
+     "parts": [
+      {
+       "inline_data": {
+        "data": "iVBORw0KGgoAAAANSUhEUgAAAAgAAAAICAIAAABLbSncAAAAFElEQVR4nGM8ISfHgA0wYRUdtBIA0MoBFD5jqJkAAAAASUVORK5CYII=",
+        "mime_type": "image/png"
+       }
+      },
+      {
+       "text": "Create a high-quality, detailed image: a cat. Pay attention to composition, lighting, and fine details.\n\nAvoid: dogs"
+      }
+     ],
+     "role": "user"
+    }
+   ],
+   "generationConfig": {
+    "imageConfig": {
+     "aspectRatio": "16:9",
+     "imageSize": "2K"
+    },
+    "responseModalities": [
+     "TEXT",
+     "IMAGE"
+    ]
+   },
+   "tools": [
+    {
+     "googleSearch": {}
+    }
+   ]
+  },
+  "timeout": 90.0,
+  "url": "https://us-central1-aiplatform.googleapis.com/v1beta1/projects/p/locations/us-central1/publishers/google/models/gemini-3-pro-image:generateContent"
+ }
+}

@@ -15,7 +15,7 @@ from typing import Any
 
 from fastmcp import Client
 from google.genai import errors as genai_errors
-import httpx
+import httpx2
 import pytest
 
 from nanobanana_mcp_server.config.settings import (
@@ -218,7 +218,7 @@ def test_non_retryable_errors_fail_immediately(tmp_path: Path, code: int) -> Non
 
 def test_timeouts_are_not_retried(tmp_path: Path) -> None:
     sleep = RecordingSleep()
-    models = FakeModels(default=lambda: httpx.ReadTimeout("slow"))
+    models = FakeModels(default=lambda: httpx2.ReadTimeout("slow"))
     engine = engine_for(models, tmp_path, sleep=sleep)
     with pytest.raises(UpstreamTimeoutError):
         run(engine.generate(tier=ModelTier.NB2, prompt="x"))

@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Results for clients on protocol 2024-11-05 or 2025-03-26** no longer contain `resource_link` blocks, which those protocol versions do not define and which made strict clients reject the whole result after the image had been generated and charged. `generate_image`, `edit_image` and `list_images` put each image's `nanobanana://images/{image_id}` URI in the text summary instead. Results for 2025-06-18 and later, `structuredContent` and the tool schemas are unchanged.
 
 ### Changed
+- **`google-genai` 3.x** is now required (`>=3.8.0,<4`, was `>=1.57.0,<3`), the first release with the Nano Banana 3 image fields. Requests for every tier are unchanged, and the Developer API stays pinned to `v1beta`. The SDK now sends HTTP through `httpx2`, which trusts the operating system's certificate store unless `SSL_CERT_FILE` or `SSL_CERT_DIR` is set; `httpx` is no longer installed with this package.
 - **Docs**: progress notifications go only to clients that send a progress token and do not stop a client's own request timeout. The README and the Skill now say that a call the client gave up on still finishes and is charged, and to check `list_images` before repeating it.
 
 ## [0.6.0] - 2026-12-09

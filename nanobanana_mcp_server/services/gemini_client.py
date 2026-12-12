@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 from dataclasses import dataclass
+import importlib
 import logging
 import random
 import time
@@ -14,7 +15,7 @@ from urllib.parse import urlsplit
 from google import genai
 from google.genai import errors as genai_errors
 from google.genai import types as gx
-import httpx
+import httpx2
 
 from ..config.settings import (
     AuthMethod,
@@ -39,6 +40,14 @@ from ..core.exceptions import (
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
     from contextlib import AbstractAsyncContextManager
+
+# What a request timeout looks like. google-genai 3.x sends requests through httpx2 and
+# no longer installs httpx; it goes back to httpx only when that package is present and
+# GOOGLE_GENAI_HTTP_CLIENT=httpx asks for it. The two exception classes are unrelated.
+_http_timeouts: list[type[Exception]] = [TimeoutError, httpx2.TimeoutException]
+with contextlib.suppress(ImportError):
+    _http_timeouts.append(importlib.import_module("httpx").TimeoutException)
+HTTP_TIMEOUTS = tuple(_http_timeouts)
 
 # finish_reason / block_reason names that mean "withheld for safety or policy".
 SAFETY_REASONS = frozenset(
@@ -163,7 +172,7 @@ class GeminiClient:
                 self.logger.info(f"Using custom base URL: {safe_url}")
 
             # Set request timeout (in milliseconds) to prevent indefinite hangs.
-            # Without this, httpx receives timeout=None which disables timeouts entirely.
+            # Without this, the HTTP client gets timeout=None, which disables timeouts entirely.
             timeout_seconds = getattr(self.gemini_config, "request_timeout", 60)
             http_options["timeout"] = timeout_seconds * 1000
             self.logger.debug(f"Request timeout: {timeout_seconds}s")
@@ -339,7 +348,7 @@ class GeminiClient:
                 try:
                     async with asyncio.timeout(remaining):
                         return await self.client.aio.models.generate_content(**api_kwargs)
-                except (TimeoutError, httpx.TimeoutException) as e:
+                except HTTP_TIMEOUTS as e:
                     raise UpstreamTimeoutError(
                         f"Gemini call timed out (limit {policy.total_timeout:g}s)"
                     ) from e
