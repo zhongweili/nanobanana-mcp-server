@@ -17,8 +17,8 @@
   },
   "server": {
     "name": "nanobanana-mcp-server",
-    "version": "0.6.0",
-    "description": "AI image generation with Gemini 3.1 Flash Image (Nano Banana 2, default), Gemini 3 Pro Image, and Gemini 2.5 Flash Image",
+    "version": "0.7.0",
+    "description": "AI image generation with Gemini 3.1 Flash Image (Nano Banana 2, default), Nano Banana 3, Gemini 3 Pro Image, and Gemini 2.5 Flash Image",
     "entrypoint": "nanobanana_mcp_server.server:create_app",
     "dependencies": [
       "fastmcp>=4.2,<5",

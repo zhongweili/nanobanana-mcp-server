@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-12
+
+**The full Nano Banana 3 feature set**: transparent backgrounds, exact pixel sizes, 14 input images, masked edits, upscaling to 8K, layered SVG and PNG layers, and Google Image Search. The existing tools keep their names and defaults, and the default tier stays `nb2`. Two changes can surprise you: failed calls that Google may have charged for now count against the limits, and `google-genai` 3.x is required.
+
 ### Added
 - **Nano Banana 3 image options** (tier `nb3`; built from Google's documentation, with each kind of request tried on the live API outside this server). Defaults send nothing new, and a tier without a capability answers `unsupported_combination`.
   - `background` (`auto`, `transparent`, `opaque`) on `generate_image` and `edit_image`.
@@ -20,7 +24,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - **`nb3` requests never carry `temperature`, `top_p` or `top_k`**, which the model rejects. No tool sent them; the client now drops them with a warning.
-- **The size limits of sources now also hold for `image_id` handles.** A stored image over the limit was sent to Gemini when passed by handle but refused as a file; both now answer `input_too_large`. Handles may hold 50 MB, so that large 4K PNGs keep working, and `upscale_image` takes 50 MB from any source; files and `https://` addresses for the other tools stay at 20 MB; the pixel limit stays 50 megapixels (67.1 for `upscale_image`).
+- **The size limits of sources now also hold for `image_id` handles.** A stored image over the limit was sent to Gemini when passed by handle but refused as a file; both now answer `input_too_large`. Images the server generated or edited may hold 50 MB, so that large 4K PNGs keep working, and `upscale_image` takes 50 MB from any source; files, `https://` addresses and the handles of imported images stay at 20 MB for the other tools; the pixel limit stays 50 megapixels (67.1 for `upscale_image`).
 - **`preview="full"` never inlines an image above 50 megapixels**, and thumbnails of large JPEGs are made without decoding them at full size.
 - **Titles of image search sources** no longer contain HTML tags such as `<b>`.
 - **`httpx2` is now a declared dependency.** The server imports it directly but relied on `google-genai` to install it. `fastmcp.json` now lists the same `google-genai` range as the package.
@@ -30,6 +34,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Results for clients on protocol 2024-11-05 or 2025-03-26** no longer contain `resource_link` blocks, which those protocol versions do not define and which made strict clients reject the whole result after the image had been generated and charged. `generate_image`, `edit_image` and `list_images` put each image's `nanobanana://images/{image_id}` URI in the text summary instead. Results for 2025-06-18 and later, `structuredContent` and the tool schemas are unchanged.
 
 ### Changed
+- **Timed-out and cancelled calls stay booked.** A request that went out to Gemini and then timed out, was cancelled, lost its connection or got a 5xx answer now keeps its estimate in the spend ledger, because Google may charge for it; until now every failed call was refunded, so a series of timeouts never reached the daily limit. Requests that never went out, 4xx refusals and answers without a usable image are still refunded. It applies to every image tool, per image. The error's `details.booked_usd` gives the amount, and a partly failed call says so in `warnings`.
 - **Search queries are part of the spend guard.** `enable_grounding` and `enable_image_search` add 3 queries ($0.042) per image and per kind of search to the estimate, and the ledger books $0.014 for each query the responses report. Until now neither the estimate nor the limits counted `enable_grounding` searches.
 - **Input images on `nb3` are part of the estimate**: $0.0017 for each image a request carries.
 - **`google-genai` 3.x** is now required (`>=3.8.0,<4`, was `>=1.57.0,<3`), the first release with the Nano Banana 3 image fields. Requests for every tier are unchanged, and the Developer API stays pinned to `v1beta`. The SDK now sends HTTP through `httpx2`, which trusts the operating system's certificate store unless `SSL_CERT_FILE` or `SSL_CERT_DIR` is set; `httpx` is no longer installed with this package.
@@ -237,6 +242,7 @@ Never published to PyPI; its changes ship in 0.6.0.
 - Comprehensive test coverage
 - MIT License
 
+[0.7.0]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.7...v0.6.0
 [0.4.8]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.7...v0.4.8
 [0.4.7]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.6...v0.4.7

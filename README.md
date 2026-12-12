@@ -1,9 +1,12 @@
 # Nano Banana MCP Server 🍌
 
-> [!IMPORTANT]
-> **0.6.0 changes the tools.** `generate_image` now only generates and the new `edit_image` edits; images are referenced by `image_id` handles; `upload_file`, `show_output_stats`, `maintenance` and the six MCP prompts are gone, replaced by `list_images`, `delete_images`, `list_models` and a companion Skill. Environment variables and the default image folder are unchanged. Agents that read `tools/list` adapt by themselves; scripts, prompts or Skills that hard-code the 0.4 parameter names need [the migration guide](docs/MIGRATION-0.6.md). Two ways to keep the old behaviour for now: set `NANOBANANA_COMPAT=0.4` (serves the 0.4 tools on the 0.6 engine, removed in 1.0), or pin `uvx nanobanana-mcp-server@0.4.7`.
+An **MCP (Model Context Protocol)** server that lets agents generate and edit images with Google's **Gemini** image models: Nano Banana 2 (Gemini 3.1 Flash Image, the default), **Nano Banana 3**, Nano Banana Pro (Gemini 3 Pro Image) and Nano Banana (Gemini 2.5 Flash Image).
 
-An **MCP (Model Context Protocol)** server that lets agents generate and edit images with Google's **Gemini** image models: Nano Banana 2 (Gemini 3.1 Flash Image, the default), Nano Banana Pro (Gemini 3 Pro Image) and Nano Banana (Gemini 2.5 Flash Image).
+> [!NOTE]
+> **New in 0.7.0: the full Nano Banana 3 feature set.** Transparent backgrounds, exact pixel sizes, up to 14 input images, edits inside a mask, upscaling to 8K, layered SVGs with editable text, splitting a picture into layers, and Google Image Search. See [Nano Banana 3](#nano-banana-3). Everything new is optional, and the default tier stays `nb2`.
+
+> [!IMPORTANT]
+> **Coming from 0.4 or 0.5?** 0.6 replaced the tools: scripts, prompts or Skills that hard-code the 0.4 parameter names need [the migration guide](docs/MIGRATION-0.6.md). Agents that read `tools/list` adapt by themselves. To keep the old tools for now, set `NANOBANANA_COMPAT=0.4` (removed in 1.0) or pin `uvx nanobanana-mcp-server@0.4.7`.
 
 <a href="https://glama.ai/mcp/servers/@zhongweili/nanobanana-mcp-server">
   <img width="380" height="200" src="https://glama.ai/mcp/servers/@zhongweili/nanobanana-mcp-server/badge" alt="nanobanana-mcp-server MCP server" />
@@ -157,14 +160,31 @@ delete_images(older_than_days=30, dry_run=false)  # deletes
 
 `layer_image` takes `format` (`svg` | `png`, required), `image` (required for `png`), `prompt` (`svg` needs `prompt`, `image` or both), `resolution` (`1k` | `2k`, default `1k`), `aspect_ratio` (`svg` only), `preview`, `approved_cost_usd` and `output_path` (a directory). It always uses `nb3`. See [Layers](#layers).
 
-**Nano Banana 3 options.** These follow Google's documentation as read on 2026-12-12. Each kind of request was also tried once or twice on the live Developer API that day, outside this server.
+### Nano Banana 3
+
+| You want | Call |
+|---|---|
+| A transparent PNG (sticker, icon, cut-out) | `generate_image` or `edit_image` with `background="transparent"` |
+| An exact size in pixels | `generate_image` or `edit_image` with `custom_size="1200x800"` |
+| Many reference images (up to 14 in all) | `reference_images` |
+| To change one area only | `edit_image` with `mask` |
+| A larger version, up to 8K | `upscale_image` |
+| A poster as an SVG whose text stays editable | `layer_image` with `format="svg"` |
+| A photo split into background and subjects | `layer_image` with `format="png"` |
+| The model to look things up in web images | `generate_image` with `enable_image_search=true` (also on `nb2`) |
+
+Ask for `model_tier="nb3"`; `upscale_image` and `layer_image` always use it. On another tier an option it lacks is `unsupported_combination`.
+
+**What is not promised:** that the black area of a mask stays identical pixel for pixel, that an upscale reaches the size asked for, how many layers come back, and that PNG layers line up with the original. The details are below.
+
+The options follow Google's documentation as read on 2026-12-12. Each kind of request was also tried once or twice on the live Developer API that day, outside this server; what was not tried is said where it matters.
 
 - `background="transparent"` asks for a PNG with an alpha channel, `opaque` for a solid background; with `auto` nothing is sent and the model decides. The image is stored as Gemini returned it; thumbnails, which are JPEG, show transparent areas as white.
-- `custom_size="1920x1080"` sets the exact size in pixels. The aspect ratio must be between 1:8 and 8:1 and the area between 512×512 and 2048×2048; the server checks this before calling Gemini. It replaces `resolution` and `aspect_ratio`: giving `aspect_ratio` too, or a `resolution` other than `1k` (the default of `generate_image`, which the server cannot tell from an omitted value), is `invalid_argument`. The cost is estimated at the 1K price up to 1024×1024 pixels of area and at the 2K price above.
+- `custom_size="1920x1080"` sets the exact size in pixels. The aspect ratio must be between 1:8 and 8:1 and the area between 512×512 and 2048×2048; the server checks this before calling Gemini. It replaces `resolution` and `aspect_ratio`: giving `aspect_ratio` too, or a `resolution` other than `1k` (the default of `generate_image`, which the server cannot tell from an omitted value), is `invalid_argument`. The cost is estimated at the 1K price up to 1024×1024 pixels of area and at the 2K price above (from Google's pages; only a size below that line has been tried).
 - Up to 14 images per request on `nb3`, 3 on the other tiers; more is `unsupported_combination`. Google also limits the total size of a request with inline images (its pages say 20 MB in one place and 100 MB in another), which the server does not check: use smaller files when you send many.
 - `mask` limits an edit to one area. It is a PNG with the same width and height as `image`: pure white where the image may change, pure black where it must stay, at least one white pixel, no grey and no transparency. `image` must then be fully opaque, between 512×512 and 2048×2048 pixels of area and between 1:8 and 8:1. The server checks all of this before calling Gemini and sends the mask as 8-bit greyscale. The result has the size of `image`, so `resolution`, `aspect_ratio` and `custom_size` next to a mask are `invalid_argument` (to get 4K or 8K, upscale the result), and it is priced as 1K or 2K by that size. **The black area is not preserved pixel for pixel**: Gemini encodes the whole result anew (as JPEG when we tried it), which keeps the content there but shifts pixel values slightly, more so near the edge of the mask.
-- `upscale_image` enlarges an image without a prompt. The image needs a short side of at least 16 pixels, a long side of at most 16384, at most 8192×8192 pixels of area and a ratio between 1:8 and 8:1. It must not already be larger than the target (2048×2048, 4096×4096 or 8192×8192 pixels of area), because Google would shrink it. `8k` needs more than 2048×1024 pixels or a side of at least 4096: upscale a smaller image to `2k` first, then that result to `8k`. **The result can be smaller than the target**: 512×512 asked to `2k` came back as 1024×1024. `images[].width` and `height` are the real size. Upscaled images have kind `edited`. Whether the transparency of a PNG survives an upscale has not been tried.
-- `enable_image_search=true` (also on `nb2`) lets the model find web images with Google Image Search and use them as visual context. It cannot be used to search for people. It works alone or together with `enable_grounding`, which stays web search only. When the model searched, the result has a `search` list with the queries, the source pages and Google's search suggestions (HTML). **Google's terms require showing the source links and the suggestions together with the image**; the server returns them once and does not store them. Google bills each search query (see [Spend guard](#spend-guard)).
+- `upscale_image` enlarges an image without a prompt. The image needs a short side of at least 16 pixels, a long side of at most 16384, at most 8192×8192 pixels of area and a ratio between 1:8 and 8:1. It must not already be larger than the target (2048×2048, 4096×4096 or 8192×8192 pixels of area), because Google would shrink it. `8k` needs more than 2048×1024 pixels or a side of at least 4096: upscale a smaller image to `2k` first, then that result to `8k`. `2k` and `8k` have been tried, `4k` has not. **The result can be smaller than the target**: 512×512 asked to `2k` came back as 1024×1024. `images[].width` and `height` are the real size. Upscaled images have kind `edited`. Whether the transparency of a PNG survives an upscale has not been tried.
+- `enable_image_search=true` (also on `nb2`) lets the model find web images with Google Image Search and use them as visual context. It cannot be used to search for people. It works alone or together with `enable_grounding`, which stays web search only. When the model searched, the result has a `search` list with the queries, the source pages and Google's search suggestions (HTML). **Google's terms require showing the source links and the suggestions together with the image.** The server cannot do that for you: whoever shows the image, your agent or your app, has to, with the suggestions unmodified. The server returns them once and does not store them. Google bills each search query (see [Spend guard](#spend-guard)).
 
 ### Layers
 
@@ -172,7 +192,7 @@ delete_images(older_than_days=30, dry_run=false)  # deletes
 
 **`format="svg"`** draws a layered SVG from `prompt`, converts `image` (PNG, JPEG or WebP, not GIF), or both.
 
-- A call returns two images with a handle each: the SVG (`images[].role` is `svg`, `mime_type` `image/svg+xml`) and a flattened PNG (`preview`). If Gemini leaves one of them out, the call succeeds with the other and `warnings` says which is missing; if both are missing it is an `upstream_error` and nothing is charged.
+- A call returns two images with a handle each: the SVG (`images[].role` is `svg`, `mime_type` `image/svg+xml`) and a flattened PNG (`preview`). If Gemini leaves one of them out, the call succeeds with the other and `warnings` says which is missing; if both are missing it is an `upstream_error` and nothing is booked in the spend ledger.
 - The SVG is never put in the tool result, whatever `preview` says. Read it from its resource `nanobanana://images/{image_id}` or, on a local server, from `images[].path`. Its thumbnail and its `width` and `height` are those of the PNG preview; without a preview it has none of them.
 - **Showing the SVG contacts Google Fonts.** Its text uses web fonts that the file imports from `fonts.googleapis.com`, so whoever opens it makes a request to Google, and offline the text falls back to another font. The server stores the file as Gemini returned it: treat it like any SVG from outside before you embed it in a web page.
 - The SVG is listed and deleted like any image. Deleting it keeps the PNG preview, and the other way round. No tool takes an SVG as a source: that is `invalid_argument`, and the message names the PNG preview to use instead.
@@ -184,7 +204,7 @@ delete_images(older_than_days=30, dry_run=false)  # deletes
 
 `mask`, search, `background`, `custom_size`, `4k` and `8k` do not exist here. `output_path` must be a directory (an existing one, or a value ending in `/`) because a call writes several files; `.svg` is still not an accepted file name for any tool. A call gets at least 300 seconds. [Spend guard](#spend-guard) explains the estimate.
 
-**Sources** (`image`, `mask`, `reference_images`): an `image_id`; on a local server an absolute or `~` path inside the allowed directories (`NANOBANANA_ALLOWED_DIRS`; by default your home directory, the server's working directory, the temp directory and `IMAGE_OUTPUT_DIR`; dot-directories directly under home are excluded; relative paths and `..` are rejected); an `https://` URL only with `NANOBANANA_ALLOW_HTTPS_SOURCES=true` (no redirects, no private or loopback addresses). Sources must be PNG, JPEG, WebP or GIF, at most 20 MB for a file or an address and 50 MB for an `image_id` (`upscale_image` takes 50 MB either way), and at most 50 megapixels (67.1 for `upscale_image`); more is `input_too_large`. An SVG is not a source. The pixel limit is the same for a handle and a file, so an 8K result (about 67 megapixels) cannot be edited or used as a reference, whichever way it is passed.
+**Sources** (`image`, `mask`, `reference_images`): an `image_id`; on a local server an absolute or `~` path inside the allowed directories (`NANOBANANA_ALLOWED_DIRS`; by default your home directory, the server's working directory, the temp directory and `IMAGE_OUTPUT_DIR`; dot-directories directly under home are excluded; relative paths and `..` are rejected); an `https://` URL only with `NANOBANANA_ALLOW_HTTPS_SOURCES=true` (no redirects, no private or loopback addresses). Sources must be PNG, JPEG, WebP or GIF, at most 20 MB, or 50 MB for the `image_id` of an image the server generated or edited (an imported one keeps the 20 MB of the file it came from; `upscale_image` takes 50 MB from any source), and at most 50 megapixels (67.1 for `upscale_image`); more is `input_too_large`. An SVG is not a source. The pixel limit is the same for a handle and a file, so an 8K result (about 67 megapixels) cannot be edited or used as a reference, whichever way it is passed.
 
 **Previews**: `thumbnail` inlines a 512px JPEG per image (the default, also via `NANOBANANA_PREVIEW`), `full` the original (falls back to thumbnails above 8 MB in total or for an image above 50 megapixels, with a warning), `none` nothing.
 
@@ -228,7 +248,7 @@ Prices are estimates for the Gemini Developer API paid tier. They drive the spen
 
 ## Spend guard
 
-Before any Gemini call the server estimates the cost (images requested × the price per image, plus the input images on `nb3` and an allowance for searches) and checks it against these limits, in one SQLite transaction with the reservation (refunded for images that do not come back):
+Before any Gemini call the server estimates the cost (images requested × the price per image, plus the input images on `nb3` and an allowance for searches) and checks it against these limits, in one SQLite transaction with the reservation ([what a failed call books](#failed-calls)):
 
 | Setting | Local default | Remote default | Variable (`0` turns it off) |
 |---|---|---|---|
@@ -258,9 +278,13 @@ Nothing is sent to Gemini before the answer. A declined confirmation is `spend_d
 
 **Upscaling is settled by tokens.** `upscale_image` is estimated at the price of the requested resolution plus $0.0017 for the input image. After the call the server books what the token counts in Gemini's answer cost, which is less when the result is smaller than requested; without token counts the estimate stands.
 
-**Layers are estimated high and settled by tokens.** Each layer is billed as an image and their number is not known beforehand, so `layer_image` is estimated at 8 images plus 16,000 text and thinking tokens ($0.12) and the input: about $0.39 at `1k` and $0.53 at `2k`, which is above the default confirmation threshold. Afterwards the server books what the token counts cost; calls we tried at `1k` came to $0.14 to $0.17. **The booked cost can be higher than the estimate** when the model makes many layers; it is then booked in full, even past a limit, and the next call is refused. If Gemini reports no breakdown by kind, all output counts at the image price. For an SVG only embedded images cost image tokens.
+**Layers are estimated high and settled by tokens.** Each layer is billed as an image and their number is not known beforehand, so `layer_image` is estimated at 8 images plus 16,000 text and thinking tokens ($0.12) and the input: about $0.39 at `1k`, which runs without asking by default, and $0.53 at `2k`, which is above the default confirmation threshold. Afterwards the server books what the token counts cost; calls we tried at `1k` came to $0.14 to $0.17. **The booked cost can be higher than the estimate** when the model makes many layers; it is then booked in full, even past a limit, and the next call is refused. If Gemini reports no breakdown by kind, all output counts at the image price. For an SVG only embedded images cost image tokens.
 
 Each result's `cost` block reports `estimated_usd` (what was booked), `confirmed`, and `budget_remaining_usd` (what is left of the tightest daily limit).
+
+### Failed calls
+
+A failed call keeps its estimate when Google may have charged for it. A request that went out to Gemini and then timed out, was cancelled, lost its connection or got a 5xx answer stays booked at its estimate, because the server cannot see whether Google bills it. Refunded are requests that never went out (still waiting for their turn, or no connection), requests Gemini refused (4xx) and answers without a usable image, such as a safety block. This is the same for all four image tools and is decided per image: with `n=4`, only the images in doubt stay booked. The error's `details.booked_usd` says what was kept; when other images did come back, `cost` includes it and `warnings` says so. The ledger therefore errs on the high side: Google's billing page (read on 2026-12-12) says that 5xx answers are not billed. Retrying a slow call that timed out books it again, so the daily limit also stops a series of timeouts.
 
 ## Long calls: MCP Tasks and progress
 
@@ -276,14 +300,14 @@ uvx --from 'nanobanana-mcp-server[tasks]@latest' nanobanana-mcp-server
 | Extra not installed, or `NANOBANANA_TASKS=off` | Every call runs inline, exactly as without Tasks |
 | Older-protocol clients, clients without the extension, `NANOBANANA_COMPAT=0.4` | Always inline |
 
-Inline calls report progress when each image starts and finishes (`Generating image 2 of 4`), but only to clients that ask for it with a progress token, and whether progress extends a client's request timeout is up to the client. Some clients never ask and give up after a fixed time (120 seconds in one we examined), which a `pro` or `nb3` call, a high resolution or several images can exceed. A client that gives up without cancelling does not stop the call: the images are still generated, stored and charged. Look for them with `list_images` before sending the same call again. Cancelling a call or task stops images that have not started yet and refunds the reservation. Without Tasks a dropped connection means the client resends and the images are generated, and paid for, again.
+Inline calls report progress when each image starts and finishes (`Generating image 2 of 4`), but only to clients that ask for it with a progress token, and whether progress extends a client's request timeout is up to the client. Some clients never ask and give up after a fixed time (120 seconds in one we examined), which a `pro` or `nb3` call, a high resolution or several images can exceed. A client that gives up without cancelling does not stop the call: the images are still generated, stored and charged. Look for them with `list_images` before sending the same call again. Cancelling a call or task stops images that have not started yet and refunds them; an image already sent to Gemini stays booked at its estimate. Without Tasks a dropped connection means the client resends and the images are generated, and paid for, again.
 
 ## HTTP transport
 
 `FASTMCP_TRANSPORT=http` serves Streamable HTTP on `FASTMCP_HOST:FASTMCP_PORT/mcp` (default `127.0.0.1:9000`), stateless, for both protocol generations.
 
 > [!WARNING]
-> In 0.6 HTTP selects the **remote** profile by default (no file paths, no `output_path`, results carry no server paths, remote budget defaults) but has **no authentication yet**: anyone who can reach the port can spend your Gemini budget. Keep it on the loopback address or a private network you control. Token authentication and per-caller isolation arrive in 1.0. For HTTP on your own machine with the local features, set `NANOBANANA_PROFILE=local`.
+> HTTP selects the **remote** profile by default (no file paths, no `output_path`, results carry no server paths, remote budget defaults) but has **no authentication yet**: anyone who can reach the port can spend your Gemini budget. Keep it on the loopback address or a private network you control. Token authentication and per-caller isolation arrive in 1.0. For HTTP on your own machine with the local features, set `NANOBANANA_PROFILE=local`.
 
 ## Environment variables
 
@@ -310,7 +334,7 @@ Inline calls report progress when each image starts and finishes (`Generating im
 | `NANOBANANA_RATE_LIMIT_PER_MINUTE` | `10` | 〃 |
 | `NANOBANANA_BUDGET_TZ` | local zone | 〃 |
 | `NANOBANANA_TASKS` | `auto` | `auto` or `off`; Tasks also need the `[tasks]` extra |
-| `NANOBANANA_COMPAT` | — | `0.4` serves the 0.4 tool surface (local profile only). Removed in 1.0 |
+| `NANOBANANA_COMPAT` | — | `0.4` serves the 0.4 tool surface on the current engine (local profile only). Removed in 1.0 |
 | `NANOBANANA_PROFILE` | by transport | `local` (STDIO default) or `remote` (HTTP default) |
 | `FASTMCP_TRANSPORT` | `stdio` | `stdio` or `http` |
 | `FASTMCP_HOST`, `FASTMCP_PORT` | `127.0.0.1`, `9000` | HTTP bind address |
@@ -324,7 +348,7 @@ When running from a source checkout, a `.env` file in the repository root is rea
 - **"No valid authentication configuration found"**: set `GEMINI_API_KEY` in the server's `env` block, or configure Vertex AI.
 - **`source_not_allowed` for a file**: use an absolute path; if the file is outside your home directory and the server's working directory, add its folder to `NANOBANANA_ALLOWED_DIRS`.
 - **`confirmation_required` on every bigger call**: your client cannot show confirmations. Approve in chat (the agent retries with `approved_cost_usd`), or raise `NANOBANANA_CONFIRM_ABOVE_USD`.
-- **`budget_exceeded`**: the daily or monthly limit is reached; it resets at the next day or month in `NANOBANANA_BUDGET_TZ`, or raise the limit.
+- **`budget_exceeded`**: the daily or monthly limit is reached (timed-out and cancelled calls count, see [Failed calls](#failed-calls)); it resets at the next day or month in `NANOBANANA_BUDGET_TZ`, or raise the limit.
 - **`model_unavailable`**: Google renamed or withdrew a model. Run `list_models` with `refresh` true; pin a working ID with `NANOBANANA_*_MODEL` or update with `NANOBANANA_MODELS_FILE`.
 - **The image folder keeps growing**: set `NANOBANANA_RETENTION_DAYS`, or ask the agent to `delete_images` (see Storage).
 - **Intel Mac: "Failed to build cryptography"**: fixed since 0.4.7; for older versions use `uvx --with "cryptography<49" nanobanana-mcp-server`.

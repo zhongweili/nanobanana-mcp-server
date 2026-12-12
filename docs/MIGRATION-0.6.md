@@ -10,7 +10,7 @@ about it. 0.5.x had the same tools as 0.4.x, so "0.4" below means both.
 | An agent (Claude Code, Claude Desktop, Cursor, Codex...) and nothing else | The agent reads the new `tools/list` and calls the new tools | Nothing. Optionally install the [companion Skill](../README.md#companion-skill) |
 | Your own Skill, prompt, script or workflow that names 0.4 tools or parameters (`file_id`, `input_image_path_1`, `upload_file`, `mode`, `return_full_image`...) | Those calls fail: unknown tool, or unknown parameter | Update them with the tables below, or set `NANOBANANA_COMPAT=0.4` while you do |
 | `FASTMCP_TRANSPORT=http` | The server now starts in the **remote** profile: file paths and `output_path` are refused | Set `NANOBANANA_PROFILE=local` to keep local behaviour over HTTP (see "HTTP") |
-| A client with `uvx nanobanana-mcp-server@latest` | You get 0.6.0 on the next start | If you cannot update yet: `uvx nanobanana-mcp-server@0.4.7` |
+| A client with `uvx nanobanana-mcp-server@latest` | You get 0.6 or later on the next start | If you cannot update yet: `uvx nanobanana-mcp-server@0.4.7` |
 
 Unchanged: every 0.4 environment variable keeps its meaning (`GEMINI_API_KEY`,
 `NANOBANANA_MODEL`, `NANOBANANA_*_MODEL`, `IMAGE_OUTPUT_DIR`, `LOG_*`, `FASTMCP_*`,

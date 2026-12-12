@@ -162,7 +162,7 @@ layer_image(format="png", image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", prompt="the cu
 ## Choosing a tier and resolution
 
 `list_models` is authoritative for the deployment you are talking to. The bundled
-registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill):
+registry of 0.7.0 prices, in USD per output image (estimates, not Google's bill):
 
 | Tier | Good for | 1K | 2K | 4K | 8K |
 |---|---|---|---|---|---|
@@ -212,6 +212,10 @@ The server estimates each call's cost (price × images, plus input images on `nb
 - `layer_image` is estimated at 8 images because the model decides how many it makes:
   about $0.39 at `1k`, $0.53 at `2k` (which asks for confirmation by default). The booked
   cost follows the real token counts. It is usually lower and can be higher.
+- A call that timed out, was cancelled or got a server error after it reached Gemini
+  stays booked at its estimate, because Google may charge for it: `details.booked_usd` in
+  the error has the amount. Every retry is booked again, so tell the user before you
+  repeat an expensive call.
 - `cost.estimated_usd` in each result is what the call booked;
   `cost.budget_remaining_usd` is what is left of the tightest daily limit.
 
@@ -286,14 +290,14 @@ A failed call returns `isError` with a JSON body
 | `image_not_found` | Wrong or deleted handle, or a missing file: call `list_images` and pick a valid one |
 | `image_expired` | The retention period ended: regenerate, or use another handle |
 | `source_not_allowed` | Use an absolute path inside the allowed directories (no `..`, no relative path); for URLs the server must allow `https://` sources. Otherwise ask the user to move the file or set `NANOBANANA_ALLOWED_DIRS` |
-| `input_too_large` | The source is over 20 MB as a file or URL, over 50 MB as an `image_id`, or over 50 megapixels (`upscale_image`: 50 MB and 67.1 megapixels either way): use a smaller version |
+| `input_too_large` | The source is over 20 MB (50 MB for the `image_id` of an image the server generated or edited) or over 50 megapixels (`upscale_image`: 50 MB and 67.1 megapixels for any source): use a smaller version |
 | `confirmation_required` | Ask the user, then retry with `approved_cost_usd` (see Spend) |
 | `spend_declined` | Stop; offer a cheaper alternative |
 | `budget_exceeded` | Stop; tell the user the limit and when it resets |
 | `rate_limited` | Wait about a minute, then retry |
 | `model_unavailable` | Try another tier; `list_models` with `refresh` true shows which model IDs work. If `details.pinned_by` names an environment variable, the user must fix it |
 | `safety_blocked` | Gemini refused the prompt or the image. Rephrase; do not resend the same prompt |
-| `upstream_timeout`, `upstream_error` | Retry once; if it fails again, lower `n` or `resolution`, or try later |
+| `upstream_timeout`, `upstream_error` | Retry once; if it fails again, lower `n` or `resolution`, or try later. If `details.booked_usd` is set, the failed call counts against the budget |
 
 Also read `warnings` on successful results: a model fallback
 (`model.fallback_from`), fewer images than asked, or a `full` preview that fell

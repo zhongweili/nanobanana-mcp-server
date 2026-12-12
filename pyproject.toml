@@ -1,7 +1,7 @@
 [project]
 name = "nanobanana-mcp-server"
-version = "0.6.0"
-description = "MCP server for image generation and editing with Gemini 3.1 Flash Image (Nano Banana 2, default), Gemini 3 Pro Image and Gemini 2.5 Flash Image: image_id handles, a spend guard and MCP Tasks"
+version = "0.7.0"
+description = "MCP server for image generation and editing with Gemini 3.1 Flash Image (Nano Banana 2, default), Nano Banana 3, Gemini 3 Pro Image and Gemini 2.5 Flash Image: image_id handles, a spend guard and MCP Tasks"
 authors = [
     { name = "zhongwei", email = "lizhongwei.nkcs@gmail.com" }
 ]
