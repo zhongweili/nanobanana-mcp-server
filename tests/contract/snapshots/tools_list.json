@@ -660,12 +660,12 @@
           },
           "enable_grounding": {
             "default": false,
-            "description": "Use Google Search grounding for factual accuracy (tiers with grounding: nb2, nb3, pro). Off by default.",
+            "description": "Use Google Search grounding for factual accuracy (tiers with grounding: nb2, nb3, pro). Google bills each search query; the estimate and the limits include them. Off by default.",
             "type": "boolean"
           },
           "enable_image_search": {
             "default": false,
-            "description": "Let the model find web images with Google Image Search and use them as visual context (nb2, nb3; not for people). Works alone or with enable_grounding. Google bills each search query on top of the image price; cost estimates and limits do not include it. When it was used, show the user the source links and search suggestions in the result. Off by default.",
+            "description": "Let the model find web images with Google Image Search and use them as visual context (nb2, nb3; not for people). Works alone or with enable_grounding. Google bills each search query; the estimate and the limits include them. When it was used, show the user the source links and search suggestions in the result. Off by default.",
             "type": "boolean"
           },
           "model_tier": {

@@ -345,12 +345,13 @@ def test_custom_size_is_estimated_by_area(
     tmp_path: Path, store, held: str, tool: str, size: str, price: float
 ) -> None:
     server, services = tool_app(tmp_path, store=store)
+    price += 0.00168 if tool == "edit_image" else 0  # the edited image as input
     result = call(server, image_args(tool, held, model_tier="nb3", custom_size=size, n=2), tool)
-    assert result.structured_content["cost"]["estimated_usd"] == pytest.approx(2 * price)
+    assert result.structured_content["cost"]["estimated_usd"] == pytest.approx(2 * price, abs=1e-4)
     # and the same without a spend guard
     services.budget = None
     result = call(server, image_args(tool, held, model_tier="nb3", custom_size=size, n=2), tool)
-    assert result.structured_content["cost"]["estimated_usd"] == pytest.approx(2 * price)
+    assert result.structured_content["cost"]["estimated_usd"] == pytest.approx(2 * price, abs=1e-4)
 
 
 def test_confirmation_names_the_size_and_the_search_charges(tmp_path: Path, store) -> None:
@@ -360,9 +361,9 @@ def test_confirmation_names_the_size_and_the_search_charges(tmp_path: Path, stor
             "enable_image_search": True}
     err = error_of(call(server, args))
     assert err["code"] == "confirmation_required"
-    assert err["details"]["estimated_cost_usd"] == pytest.approx(0.0504)
+    assert err["details"]["estimated_cost_usd"] == pytest.approx(0.0504 + 3 * 0.014)
     assert "1920x1080" in err["message"]
-    assert "bills its search queries separately" in err["message"]
+    assert "allowance for Google's search queries ($0.014 each)" in err["message"]
     assert calls_of(services) == []
     err = error_of(call(server, {"prompt": "x", "model_tier": "nb3"}))
     assert "search" not in err["message"]
@@ -504,7 +505,7 @@ def test_search_attribution_is_returned_per_response_and_not_stored(
         {"title": "Resplendent quetzal", "url": "https://birds.example/quetzal"},
         {"title": "Wiki", "url": "https://wiki.example/q"}]
     assert entry["suggestions_html"] == SEARCH_HTML  # unmodified
-    assert "separately" in structured["cost"]["note"]
+    assert structured["cost"]["note"] == "Includes 3 search queries at $0.014 each."
     assert structured["request"]["image_search"] is True
     text = result.content[0].text
     assert "https://birds.example/quetzal" in text and "javascript" not in text

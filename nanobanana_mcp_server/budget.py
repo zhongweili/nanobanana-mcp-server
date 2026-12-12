@@ -1,7 +1,8 @@
 """Spend guard (design 6.4): estimates, hard caps, the ``spend_ledger`` and rate limits.
 
-* **Estimate**: price per image from the model registry (design 7.2) times the
-  number of images. Every amount here is an *estimate*, never Google's bill.
+* **Estimate**: price per image from the model registry (design 7.2) plus the input images
+  and an allowance for search queries, times the number of images. Every amount here is an
+  *estimate*, never Google's bill.
 * **Hard caps**: daily and monthly limits, per caller (``owner``) and global.
   The check and the booking run in one SQLite ``BEGIN IMMEDIATE`` transaction:
   the estimate is reserved before Gemini is called, and refunded (fully, or the
@@ -64,6 +65,12 @@ GENERATION_TOOLS: Final = frozenset(
     {"generate_image", "edit_image", "layer_image", "upscale_image"})
 # Input tokens per image on Nano Banana 3, whatever its size (a 256x256 one too: T-P11-020).
 INPUT_IMAGE_TOKENS: Final = 1120
+# Google Search and Image Search, per query the model makes ($14 per 1,000; pricing page read
+# 2026-12-12). The free monthly queries are ignored: the server cannot see how many are left.
+SEARCH_QUERY_USD: Final = 0.014
+# The estimate assumes this many queries per request and per kind of search; the probe saw 2.
+# What is booked follows the queries the response reports.
+SEARCH_ESTIMATE_QUERIES: Final = 3
 # A layering call is estimated at this much; what it costs is known from its token counts.
 # The probe saw 3 or 4 raster layers and up to 6,000 text and thinking tokens; Google says
 # "typically" 1 + 3 to 6 layers, and promises no number.
@@ -87,12 +94,25 @@ def estimate_cost(spec: TierSpec, resolution: str | None, images: int) -> float 
     return None if price is None else round(price * images, 4)
 
 
-def upscale_price(spec: TierSpec, resolution: str) -> float | None:
-    """Estimate for one upscaled image: the output price plus the input image's tokens."""
+def input_price(spec: TierSpec, input_images: int) -> float:
+    """USD for the images one request carries; 0 on a tier without token prices."""
+    if spec.token_price_usd is None:
+        return 0.0
+    return input_images * INPUT_IMAGE_TOKENS * spec.token_price_usd["input"] / 1e6
+
+
+def search_allowance(kinds: int) -> float:
+    """USD one request is estimated to spend on ``kinds`` (0-2) kinds of search."""
+    return kinds * SEARCH_ESTIMATE_QUERIES * SEARCH_QUERY_USD
+
+
+def request_price(spec: TierSpec, resolution: str | None, *, input_images: int = 0,
+                  search_kinds: int = 0) -> float | None:
+    """Estimate for one request (one output image) with what it carries and may look up."""
     price = unit_price(spec, resolution)
-    if price is None or spec.token_price_usd is None:
-        return price
-    return round(price + INPUT_IMAGE_TOKENS * spec.token_price_usd["input"] / 1e6, 6)
+    if price is None:
+        return None
+    return round(price + input_price(spec, input_images) + search_allowance(search_kinds), 6)
 
 
 def layer_price(spec: TierSpec, resolution: str, *, input_images: int,
@@ -105,9 +125,9 @@ def layer_price(spec: TierSpec, resolution: str, *, input_images: int,
         return None
     total = price * LAYER_ESTIMATE_IMAGES
     if spec.token_price_usd is not None:
-        tokens = input_images * INPUT_IMAGE_TOKENS + len(prompt)
         total += (LAYER_ESTIMATE_TEXT_TOKENS * spec.token_price_usd["text"]
-                  + tokens * spec.token_price_usd["input"]) / 1e6
+                  + len(prompt) * spec.token_price_usd["input"]) / 1e6
+        total += input_price(spec, input_images)
     return round(total, 6)
 
 
@@ -463,9 +483,11 @@ __all__ = [
     "SpendLimit",
     "caller_owner",
     "estimate_cost",
+    "input_price",
     "layer_price",
     "period_start",
+    "request_price",
+    "search_allowance",
     "unit_price",
-    "upscale_price",
     "usage_cost",
 ]

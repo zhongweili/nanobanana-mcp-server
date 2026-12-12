@@ -77,7 +77,7 @@ Arguments worth knowing (all but `prompt` are optional):
   (current landmarks, real products). Off by default; `nb2`, `nb3` and `pro` only.
 - `enable_image_search`: `true` lets the model look at web images (what a rare bird, a
   building or a product looks like), on `nb2` and `nb3`. Not for people. Off by default.
-  Google bills each search on top of the estimate. When the result has entries in
+  Google bills each search query ($0.014; the estimate assumes 3). When the result has entries in
   `search`, you must show the user the `sources` links and the search suggestions
   (`suggestions_html`) together with the image.
 - `preview`: what the result inlines per image: `thumbnail` (512px JPEG, default),
@@ -188,7 +188,7 @@ registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill)
 
 ## Spend: confirmations and limits
 
-The server estimates each call's cost (price × images) before calling Gemini.
+The server estimates each call's cost (price × images, plus input images on `nb3` and searches) before calling Gemini.
 
 - **Confirmation.** Above a threshold (default $0.50 per call), or when a call first
   takes the day's spend past 80% of the daily limit, the user must agree. If the
@@ -206,8 +206,9 @@ The server estimates each call's cost (price × images) before calling Gemini.
   `NANOBANANA_MONTHLY_BUDGET_USD` in the server configuration.
 - **`rate_limited`**: too many generations in a minute (default 10). Wait a minute,
   then retry.
-- Search queries (`enable_grounding`, `enable_image_search`) are billed by Google on
-  top and are in no estimate or limit. Tell the user when you turn them on.
+- Search queries (`enable_grounding`, `enable_image_search`) cost $0.014 each. The
+  estimate assumes 3 per image and kind of search; the booked cost follows the number
+  made (`cost.note`). On `nb3` each input image adds about $0.0017 per requested image.
 - `layer_image` is estimated at 8 images because the model decides how many it makes:
   about $0.39 at `1k`, $0.53 at `2k` (which asks for confirmation by default). The booked
   cost follows the real token counts. It is usually lower and can be higher.
@@ -285,7 +286,7 @@ A failed call returns `isError` with a JSON body
 | `image_not_found` | Wrong or deleted handle, or a missing file: call `list_images` and pick a valid one |
 | `image_expired` | The retention period ended: regenerate, or use another handle |
 | `source_not_allowed` | Use an absolute path inside the allowed directories (no `..`, no relative path); for URLs the server must allow `https://` sources. Otherwise ask the user to move the file or set `NANOBANANA_ALLOWED_DIRS` |
-| `input_too_large` | The source is over 50 MB or 50 megapixels (67.1 for `upscale_image`): use a smaller version |
+| `input_too_large` | The source is over 20 MB as a file or URL, over 50 MB as an `image_id`, or over 50 megapixels (`upscale_image`: 50 MB and 67.1 megapixels either way): use a smaller version |
 | `confirmation_required` | Ask the user, then retry with `approved_cost_usd` (see Spend) |
 | `spend_declined` | Stop; offer a cheaper alternative |
 | `budget_exceeded` | Stop; tell the user the limit and when it resets |

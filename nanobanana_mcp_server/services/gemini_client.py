@@ -111,10 +111,11 @@ class TokenUsage:
 
 
 class ResponseImages(list[bytes]):
-    """The image bytes of one response, plus its search attribution and token counts."""
+    """The image bytes of one response, plus its search attribution, token and query counts."""
 
     search: SearchAttribution | None = None
     usage: TokenUsage | None = None
+    search_queries: int = 0  # web and image searches Google bills for this response
 
 
 # A tag such as ``<b>`` or ``</b>``; a lone ``<`` ("a < b") is not one.
@@ -493,6 +494,7 @@ class GeminiClient:
         images = ResponseImages(
             self.extract_images(response, svg=bool(config and config.get("svg_layers"))))
         images.usage = self.extract_usage(response)
+        images.search_queries = self.count_search_queries(response)
         if image_search:
             images.search = self.extract_search(response)
         return images
@@ -514,6 +516,16 @@ class GeminiClient:
         return TokenUsage(
             input=_tokens(getattr(metadata, "prompt_token_count", None)), image=image,
             text=output - image + _tokens(getattr(metadata, "thoughts_token_count", None)))
+
+    @staticmethod
+    def count_search_queries(response: Any) -> int:
+        """The queries a response reports, web and image. Google does not bill empty ones; a
+        repeated one counts again, so that the ledger errs on the high side."""
+        candidates = getattr(response, "candidates", None) or [None]
+        metadata = getattr(candidates[0], "grounding_metadata", None)
+        queries = [*(getattr(metadata, "image_search_queries", None) or []),
+                   *(getattr(metadata, "web_search_queries", None) or [])]
+        return sum(1 for q in queries if isinstance(q, str) and q.strip())
 
     @staticmethod
     def extract_search(response: Any) -> SearchAttribution | None:

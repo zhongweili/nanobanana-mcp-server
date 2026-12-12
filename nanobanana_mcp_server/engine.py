@@ -169,6 +169,8 @@ class EngineResult:
     search: dict[int, SearchAttribution] = field(default_factory=dict)
     # Token counts by ``response_index``, for the responses that carried them.
     usage: dict[int, TokenUsage] = field(default_factory=dict)
+    # Search queries of all responses that brought images.
+    search_queries: int = 0
 
     @property
     def previews(self) -> list[MCPImage]:
@@ -700,6 +702,7 @@ class ImageEngine:
                     usage = getattr(outcome, "usage", None)
                     if usage is not None:
                         result.usage[i] = usage
+                    result.search_queries += getattr(outcome, "search_queries", 0)
             if not successes:
                 raise result.errors[0]
 

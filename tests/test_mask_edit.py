@@ -257,7 +257,8 @@ def test_the_price_follows_the_size_of_the_image(
     image = store.store_bytes(png_bytes(size), kind="generated").image_id
     mask = store.store_bytes(encoded(mask_image(size)), kind="imported").image_id
     result = edit(server, image=image, mask=mask, model_tier="nb3")
-    assert result.structured_content["cost"]["estimated_usd"] == price
+    # plus the image and the mask as input, $0.00168 each
+    assert result.structured_content["cost"]["estimated_usd"] == round(price + 0.00336, 4)
 
 
 def test_the_engine_refuses_a_mask_on_the_flash_family(tmp_path: Path) -> None:

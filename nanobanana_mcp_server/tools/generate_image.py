@@ -45,6 +45,7 @@ from .image_common import (
     optional_request,
     output_schema,
     reference_limits_text,
+    search_booked_note,
     source_help,
 )
 from .image_common import (
@@ -146,11 +147,13 @@ async def run_generate(
                          "model_tier": tier, "model_id": None, **request,
                          "negative_prompt": negative_prompt, "reference_ids": parent_ids,
                          "approved_cost_usd": approved_cost_usd}
+        searches = int(enable_grounding) + int(enable_image_search)
         gate = await open_spend_gate(ctx, services, tool="generate_image", spec=spec,
                                      resolution=price_resolution, n=n,
                                      approved_cost_usd=approved_cost_usd,
                                      size=str(size) if size is not None else None,
-                                     note=SEARCH_COST_NOTE if enable_image_search else None)
+                                     input_images=len(refs), search_kinds=searches,
+                                     note=SEARCH_COST_NOTE if searches else None)
         if isinstance(gate, InputRequiredResult):
             return gate  # MRTR: the client asks the user and retries (design 5.3)
         try:
@@ -169,8 +172,8 @@ async def run_generate(
             raise
         await gate.settle(result)
         cost = await gate.cost()
-        if enable_image_search:
-            cost["note"] = SEARCH_COST_NOTE
+        if searches:
+            cost["note"] = search_booked_note(result.search_queries)
         return await asyncio.to_thread(
             build_result, services, result, verb="Generated", spec=spec,
             requested_tier=model_tier, request=request, preview=preview, inputs=refs,
@@ -208,9 +211,8 @@ def register_generate_image_tool(
     n_field = Field(description="Number of images (the model may return fewer).", ge=1, le=4)
     search_field = Field(description="Let the model find web images with Google Image Search "
                          "and use them as visual context (nb2, nb3; not for people). Works alone "
-                         "or with enable_grounding. Google bills each search query on top of the "
-                         "image price; cost estimates and limits do not include it. When it was "
-                         "used, show the user the source links and search suggestions in the "
+                         "or with enable_grounding. Google bills each search query; "
+                         "the estimate and the limits include them. When it was used, show the user the source links and search suggestions in the "
                          "result. Off by default.")
     res_field = Field(description="Output resolution. '8k' needs nb3; 'flash' supports only '1k'.")
     ar_field = Field(description="Aspect ratio. 4:1, 1:4, 8:1 and 1:8 need a tier that "
@@ -220,7 +222,8 @@ def register_generate_image_tool(
     neg_field = Field(description="Things to avoid.", max_length=1024)
     think_field = Field(description="Reasoning depth for tiers that support it (nb2, nb3).")
     ground_field = Field(description="Use Google Search grounding for factual accuracy "
-                         "(tiers with grounding: nb2, nb3, pro). Off by default.")
+                         "(tiers with grounding: nb2, nb3, pro). Google bills each search "
+                         "query; the estimate and the limits include them. Off by default.")
     cost_field = Field(description=COST_HELP, ge=0)
     bg_field = Field(description=BACKGROUND_HELP)
     size_field = Field(description=CUSTOM_SIZE_HELP)

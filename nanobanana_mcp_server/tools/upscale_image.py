@@ -16,7 +16,7 @@ from fastmcp.utilities.tasks import TaskConfig
 from mcp.types import InputRequiredResult
 from pydantic import Field
 
-from ..budget import upscale_price, usage_cost
+from ..budget import usage_cost
 from ..confirm import open_spend_gate
 from ..core.exceptions import ToolCallError
 from ..nb3_inputs import UPSCALE_MAX_PIXELS, check_upscale_input
@@ -83,8 +83,9 @@ async def run_upscale(
                 raise ToolCallError("source_not_allowed", "This server does not write files.")
             policy.check_output_path(output_path)
             validate_output_path(output_path)
-        # Upscaling takes larger images than editing does.
-        resolver = SourceResolver(services.store, replace(policy, max_pixels=UPSCALE_MAX_PIXELS))
+        # Upscaling takes larger images than editing does, from a file as well as by handle.
+        resolver = SourceResolver(services.store, replace(
+            policy, max_pixels=UPSCALE_MAX_PIXELS, max_bytes=policy.max_handle_bytes))
         source = await asyncio.to_thread(resolver.resolve, image, "image")
         await asyncio.to_thread(check_upscale_input, source.data, resolution)
         request = {"n_requested": 1, "resolution": resolution, "aspect_ratio": None,
@@ -95,7 +96,7 @@ async def run_upscale(
         gate = await open_spend_gate(ctx, services, tool="upscale_image", spec=spec,
                                      resolution=resolution, n=1,
                                      approved_cost_usd=approved_cost_usd,
-                                     unit_usd=upscale_price(spec, resolution))
+                                     input_images=1)
         if isinstance(gate, InputRequiredResult):
             return gate  # MRTR: the client asks the user and retries (design 5.3)
         try:

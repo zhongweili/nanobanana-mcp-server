@@ -37,11 +37,13 @@ from pydantic import BaseModel, Field
 
 from .budget import (
     EPSILON,
+    SEARCH_QUERY_USD,
     Reservation,
     SpendLedger,
     budget_exceeded,
     caller_owner,
-    unit_price,
+    request_price,
+    search_allowance,
 )
 from .core.exceptions import ToolCallError
 
@@ -220,12 +222,18 @@ class SpendGate:
     ledger: SpendLedger | None = None
     reservation: Reservation | None = None
     charged_usd: float | None = None
+    # The part of ``unit_usd`` that is the allowance for search queries.
+    search_usd: float = 0.0
 
     async def settle(self, result: EngineResult, *, actual_usd: float | None = None) -> None:
         """Keep the estimate for the images that came back; refund the rest.
 
-        ``actual_usd`` is what the call cost by Gemini's token counts, when known."""
+        ``actual_usd`` is what the call cost by Gemini's token counts, when known. The
+        allowance for searches is replaced by the queries the responses report."""
         images = min(self.n, len(result.images))
+        if actual_usd is None and self.unit_usd is not None and self.search_usd:
+            actual_usd = round((self.unit_usd - self.search_usd) * images
+                               + result.search_queries * SEARCH_QUERY_USD, 6)
         if actual_usd is not None:
             self.charged_usd = round(actual_usd, 4)
         elif self.unit_usd is not None:
@@ -292,12 +300,15 @@ async def open_spend_gate(
     size: str | None = None,
     note: str | None = None,
     unit_usd: float | None = None,
+    input_images: int = 0,
+    search_kinds: int = 0,
 ) -> SpendGate | InputRequiredResult:
     """Check caps, confirm if needed, reserve. Nothing here calls Gemini.
 
     ``resolution`` picks the price. ``size`` is what the user sees instead of it when
-    the call sets its own pixel size; ``note`` is added to the confirmation (charges
-    the estimate leaves out). ``unit_usd`` replaces the registry's price per image.
+    the call sets its own pixel size; ``note`` is added to the confirmation (how sure
+    the estimate is). Each of the ``n`` requests carries ``input_images`` and may use
+    ``search_kinds`` kinds of search. ``unit_usd`` replaces the estimate per request.
 
     Returns the gate (settle or refund it after the call) or the MRTR
     ``InputRequiredResult`` to hand back. Raises ``budget_exceeded``,
@@ -311,8 +322,9 @@ async def open_spend_gate(
             "approved_cost_usd must be a finite number >= 0 (the amount in USD the user "
             "agreed to); nothing was sent to Gemini.",
             details={"approved_cost_usd": repr(approved_cost_usd)})
-    unit = unit_price(spec, resolution) if unit_usd is None else unit_usd
-    gate = SpendGate(unit_usd=unit, n=n)
+    unit = unit_usd if unit_usd is not None else request_price(
+        spec, resolution, input_images=input_images, search_kinds=search_kinds)
+    gate = SpendGate(unit_usd=unit, n=n, search_usd=search_allowance(search_kinds))
     policy = services.budget
     if policy is None:  # no spend guard (tests building services by hand)
         return gate

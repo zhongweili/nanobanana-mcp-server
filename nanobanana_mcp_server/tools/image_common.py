@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 from fastmcp.tools.base import ToolResult
 from mcp.types import ImageContent, ResourceLink, TextContent
 
-from ..budget import estimate_cost
+from ..budget import SEARCH_QUERY_USD, estimate_cost
 from ..core.exceptions import (
     GeminiCallError,
     ModelUnavailableError,
@@ -140,7 +140,8 @@ MASK_HELP: Final = (
     "but not its exact pixel values. Still describe the change in instruction."
 )
 SEARCH_COST_NOTE: Final = (
-    "Google bills its search queries separately; they are not part of this estimate."
+    f"This includes an allowance for Google's search queries (${SEARCH_QUERY_USD:g} each); the "
+    "amount booked follows the number the model makes."
 )
 OUTPUT_HELP: Final = (
     "Also save a copy at this local file or directory (ending with '/'). The file name "
@@ -272,6 +273,14 @@ def error_for(exc: BaseException) -> ToolResult | None:
 
 def error_code(exc: BaseException) -> str:
     return getattr(exc, "code", None) or type(exc).__name__
+
+
+def search_booked_note(queries: int) -> str:
+    """``cost.note`` of a call that could search: what of the booked amount is searches."""
+    if not queries:
+        return "The model made no search queries, so none are included."
+    noun = "query" if queries == 1 else "queries"
+    return f"Includes {queries} search {noun} at ${SEARCH_QUERY_USD:g} each."
 
 
 # --- output schema -----------------------------------------------------------------------------

@@ -282,7 +282,7 @@ def test_an_8k_result_is_stored_and_previewed_small(tmp_path: Path, eight_k: byt
             assert thumb.size == (512, 512)
         assert "does not inline" in " ".join(result.structured_content["warnings"])
 
-        # Passing it on: the handle and the file of the same image get the same answer.
+        # Passing it on: refused by handle and as a file (which has too many bytes as well).
         for tool, args, code in (
             ("edit_image", {"instruction": "x", "model_tier": "nb3"}, "input_too_large"),
             ("upscale_image", {"resolution": "4k"}, "invalid_argument"),
@@ -290,8 +290,10 @@ def test_an_8k_result_is_stored_and_previewed_small(tmp_path: Path, eight_k: byt
             by_handle = error_of(call(server, tool, image=image["image_id"], **args))
             copy = tmp_path / "copy.jpg"
             copy.write_bytes(eight_k)
-            assert error_of(call(server, tool, image=str(copy), **args)) == by_handle
-            assert by_handle["code"] == code
+            by_path = error_of(call(server, tool, image=str(copy), **args))
+            assert by_handle["code"] == by_path["code"] == code
+            if tool == "upscale_image":  # one limit for both
+                assert by_path == by_handle
         assert len(models_of(services, ModelTier.NB3).calls) == 1
     finally:
         store.close()

@@ -255,10 +255,8 @@ def test_too_many_pixels_is_input_too_large(store, allowed: Path) -> None:
 
 @pytest.mark.parametrize(("limit", "fits"), [
     ({"max_pixels": 10_000}, True), ({"max_pixels": 9_999}, False),
-    ({"max_bytes": len(png_bytes(size=(100, 100)))}, True),
-    ({"max_bytes": len(png_bytes(size=(100, 100))) - 1}, False),
 ])
-def test_a_handle_and_a_path_have_the_same_limits(
+def test_a_handle_and_a_path_have_the_same_pixel_limit(
     store, allowed: Path, limit: dict[str, int], fits: bool
 ) -> None:
     data = png_bytes(size=(100, 100))

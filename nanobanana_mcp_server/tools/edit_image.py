@@ -143,7 +143,8 @@ async def run_edit(
         gate = await open_spend_gate(ctx, services, tool="edit_image", spec=spec,
                                      resolution=price_resolution, n=n,
                                      approved_cost_usd=approved_cost_usd,
-                                     size=shown_size)
+                                     size=shown_size,
+                                     input_images=1 + len(refs) + (masked is not None))
         if isinstance(gate, InputRequiredResult):
             return gate  # MRTR: the client asks the user and retries (design 5.3)
         try:
