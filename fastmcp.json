@@ -22,7 +22,8 @@
     "entrypoint": "nanobanana_mcp_server.server:create_app",
     "dependencies": [
       "fastmcp>=4.2,<5",
-      "google-genai>=1.57.0,<3",
+      "google-genai>=3.8.0,<4",
+      "httpx2>=2,<3",
       "pillow>=10.4.0",
       "python-dotenv>=1.0.1",
       "pydantic>=2.0.0"
@@ -130,7 +131,7 @@
       "NANOBANANA_RATE_LIMIT_PER_MINUTE": {
         "required": false,
         "default": "10",
-        "description": "generate_image/edit_image calls per caller per minute; 0 turns it off"
+        "description": "generate_image/edit_image/upscale_image calls per caller per minute; 0 turns it off"
       },
       "NANOBANANA_BUDGET_TZ": {
         "required": false,
@@ -139,7 +140,7 @@
       "NANOBANANA_TASKS": {
         "required": false,
         "default": "auto",
-        "description": "auto runs slow generate_image/edit_image calls as MCP Tasks when the [tasks] extra is installed; off never does"
+        "description": "auto runs slow generate_image/edit_image/upscale_image calls as MCP Tasks when the [tasks] extra is installed; off never does"
       },
       "NANOBANANA_COMPAT": {
         "required": false,

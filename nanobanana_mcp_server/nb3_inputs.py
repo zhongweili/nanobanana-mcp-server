@@ -1,14 +1,22 @@
-"""What Nano Banana 3 accepts as input images for a mask edit, checked before the call.
+"""What Nano Banana 3 accepts as input images for a mask edit or an upscale.
 
-Google's rules, read on 2026-12-12 (docs.cloud.google.com/gemini/platform/models/
-capabilities/mask-edit-images): the mask is a lossless PNG with the pixel size of the
+Checked before the call, against Google's rules as read on 2026-12-12
+(docs.cloud.google.com/gemini/platform/models/capabilities/).
+
+**Mask editing** (``mask-edit-images``): the mask is a lossless PNG with the pixel size of the
 image it belongs to (EXIF orientation applied), white where the image may change and
 black where it must stay, with at least one white pixel and no alpha-only masks; the
 image is fully opaque, 512x512 to about 4.2 MP, 1:8 to 8:1. The result has the size of
 the image: 4K and 8K are refused by Google, other sizes ignored. "About" is Google's
 word; as in ``sizes.py``, 2048x2048 is the exact bound here.
 
-Every failure is ``invalid_argument`` naming the parameter. Nothing here calls Gemini.
+**Upscaling** (``upscale-images``): short side at least 16 px, long side at most 16,384,
+at most 67.1 megapixels (8192x8192), 1:8 to 8:1; 8K needs an input above about 2.1 MP
+(2048x1024 here) or a long side of at least 4096. Google shrinks an image already above
+the 2K size to 2K; this server refuses any target smaller than the image instead.
+
+A failure is ``invalid_argument`` (``input_too_large`` for an image over the upscale
+limits) naming the parameter. Nothing here calls Gemini.
 """
 
 from __future__ import annotations
@@ -26,6 +34,14 @@ from .sizes import MAX_PIXELS, MAX_RATIO, MIN_PIXELS, CustomSize
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+UPSCALE_MIN_SIDE: Final = 16
+UPSCALE_MAX_SIDE: Final = 16_384
+UPSCALE_MAX_PIXELS: Final = 8192 * 8192
+# The edge of a square image at each target; its square is the target's area.
+UPSCALE_EDGE: Final = {"2k": 2048, "4k": 4096, "8k": 8192}
+UPSCALE_8K_PIXELS: Final = 2048 * 1024  # 8K needs more than this…
+UPSCALE_8K_SIDE: Final = 4096  # …or a side at least this long
 
 _EXIF_ORIENTATION: Final = 0x0112
 _SWAPS_SIDES: Final = frozenset({5, 6, 7, 8})  # orientations that turn the image by 90 degrees
@@ -134,4 +150,35 @@ def _checked_mask(mask: bytes, size: CustomSize) -> bytes:
     return out.getvalue()
 
 
-__all__ = ["MaskEdit", "check_mask_edit", "check_mask_options"]
+def check_upscale_input(image: bytes, resolution: str) -> CustomSize:
+    """The size of ``image`` if it can be upscaled to ``resolution`` (``2k``, ``4k``, ``8k``)."""
+    with _opened(image, "image") as im:
+        size = CustomSize(*_upright_size(im))
+    short, long = sorted((size.width, size.height))
+    area = short * long
+    if long > UPSCALE_MAX_SIDE or area > UPSCALE_MAX_PIXELS:
+        raise ToolCallError(
+            "input_too_large",
+            f"image is {size}; upscaling takes at most {UPSCALE_MAX_SIDE} pixels on the long side "
+            f"and {UPSCALE_MAX_PIXELS} pixels in total.",
+            details={"parameter": "image", "max_side": UPSCALE_MAX_SIDE,
+                     "max_pixels": UPSCALE_MAX_PIXELS})
+    if short < UPSCALE_MIN_SIDE:
+        raise _invalid("image", f"image is {size}; its short side must be at least "
+                       f"{UPSCALE_MIN_SIDE} pixels.")
+    if long > MAX_RATIO * short:
+        raise _invalid("image", f"image is {size}; its aspect ratio must be between "
+                       f"1:{MAX_RATIO} and {MAX_RATIO}:1.")
+    if area > UPSCALE_EDGE[resolution] ** 2:
+        raise _invalid("resolution", f"image is {size}, already larger than "
+                       f"{resolution.upper()}; ask for a larger resolution.", value=resolution)
+    if resolution == "8k" and area <= UPSCALE_8K_PIXELS and long < UPSCALE_8K_SIDE:
+        raise _invalid(
+            "resolution", f"image is {size}; 8K needs more than {UPSCALE_8K_PIXELS} pixels or a "
+            f"side of at least {UPSCALE_8K_SIDE}. Upscale it to 2k first, then upscale that result "
+            "to 8k.", value=resolution)
+    return size
+
+
+__all__ = ["UPSCALE_MAX_PIXELS", "MaskEdit", "check_mask_edit", "check_mask_options",
+           "check_upscale_input"]

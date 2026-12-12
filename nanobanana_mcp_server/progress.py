@@ -1,4 +1,4 @@
-"""Per-image progress of one ``generate_image`` / ``edit_image`` call (design 5.2).
+"""Per-image progress of one ``generate_image`` / ``edit_image`` / ``upscale_image`` call (design 5.2).
 
 The engine tells an ``ImageProgress`` when each of the ``n`` requests actually
 goes out to Gemini (it holds a slot of the shared concurrency limit) and when it

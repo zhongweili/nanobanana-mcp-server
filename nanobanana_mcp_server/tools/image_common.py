@@ -1,4 +1,4 @@
-"""Shared pieces of ``generate_image`` and ``edit_image`` (design 3.3, 3.4, 3.7, 3.8).
+"""Shared pieces of ``generate_image``, ``edit_image`` and ``upscale_image`` (design 3.3, 3.4, 3.7, 3.8).
 
 * ``check_combination``: tier capabilities come from the model registry (T5),
   never from hard-coded tier names; a mismatch is ``unsupported_combination``
@@ -55,6 +55,8 @@ Background = Literal["auto", "transparent", "opaque"]
 EXTREME_ASPECT_RATIOS: Final = ("4:1", "1:4", "8:1", "1:8")
 _RES_RANK: Final = {"1k": 1, "2k": 2, "4k": 3, "8k": 4}
 FULL_PREVIEW_LIMIT: Final = {"local": 8 * 1024 * 1024, "remote": 2 * 1024 * 1024}
+# Never inlined in full, however few bytes (an 8K image is 67 MP).
+FULL_PREVIEW_MAX_PIXELS: Final = 50_000_000
 # ``resource_link`` content blocks entered MCP in 2025-06-18. These handshake versions
 # do not define them, and a strict client rejects a result holding an unknown block.
 PROTOCOLS_WITHOUT_RESOURCE_LINKS: Final = frozenset({"2024-11-05", "2025-03-26"})
@@ -280,7 +282,7 @@ def _nullable(kind: str) -> dict[str, Any]:
 
 
 def output_schema(local: bool) -> dict[str, Any]:
-    """``structuredContent`` of both tools (design 3.7); ``path`` only in the local profile."""
+    """``structuredContent`` of the tools that make images (design 3.7); ``path`` only in the local profile."""
     image: dict[str, Any] = {
         "image_id": _nullable("string"),
         "uri": _nullable("string"),
@@ -405,7 +407,11 @@ def _preview_blocks(services: AppServices, metas: list[dict[str, Any]], preview:
                     local: bool, warnings: list[str]) -> list[ImageContent]:
     if preview == "none":
         return []
-    if preview == "full":
+    if preview == "full" and any((m.get("width") or 0) * (m.get("height") or 0)
+                                 > FULL_PREVIEW_MAX_PIXELS for m in metas):
+        warnings.append("preview='full' does not inline an image this large; a thumbnail was "
+                        "inlined instead. Read the original from the resource link.")
+    elif preview == "full":
         configured = services.server_config.full_preview_max_bytes
         limit = (configured if configured is not None
                  else FULL_PREVIEW_LIMIT["local" if local else "remote"])

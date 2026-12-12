@@ -213,6 +213,7 @@ def test_modern_call_without_handshake_succeeds(modern_transcript: Transcript) -
     tools = [t["name"] for t in modern_transcript.responses[2]["result"]["tools"]]
     assert tools == [
         "delete_images", "edit_image", "generate_image", "list_images", "list_models",
+        "upscale_image",
     ]
     call = modern_transcript.responses[3]["result"]
     assert call["isError"] is False

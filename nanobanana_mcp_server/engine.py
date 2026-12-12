@@ -1,6 +1,6 @@
 """ImageEngine: the one generation core (design T4).
 
-``generate()`` and ``edit()`` send ``n`` requests to Gemini concurrently, keep
+``generate()``, ``edit()`` and ``upscale()`` send ``n`` requests to Gemini concurrently, keep
 the results in request order, write each image (``output_path`` or
 ``IMAGE_OUTPUT_DIR``) and give it a handle in the store. A failed request does
 not discard the others; only when every request fails is the first error
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from .config.settings import ModelTier, ThinkingLevel
     from .core.progress_tracker import ProgressTracker
     from .models import ModelRegistry
-    from .services.gemini_client import GeminiClient, SearchAttribution
+    from .services.gemini_client import GeminiClient, SearchAttribution, TokenUsage
     from .store import ImageStore
 
 logger = logging.getLogger(__name__)
@@ -166,6 +166,8 @@ class EngineResult:
     # Image search only: what must be shown with the images of each response
     # (key: the images' ``response_index``). Never stored.
     search: dict[int, SearchAttribution] = field(default_factory=dict)
+    # Token counts by ``response_index``, for the responses that carried them.
+    usage: dict[int, TokenUsage] = field(default_factory=dict)
 
     @property
     def previews(self) -> list[MCPImage]:
@@ -512,6 +514,55 @@ class ImageEngine:
             progress=progress,
         )
 
+    async def upscale(
+        self,
+        *,
+        tier: ModelTier | str,
+        source: InputImage,
+        resolution: str,
+        output_path: str | None = None,
+        handle_params: dict[str, Any] | None = None,
+        parent_ids: Sequence[str] = (),
+        progress: ProgressHook | None = None,
+    ) -> EngineResult:
+        """Enlarge one image towards ``resolution`` (``2k``, ``4k``, ``8k``); no prompt.
+
+        The request holds the image alone (``GeminiClient.build_upscale_config``). The
+        result may be smaller than the target; its metadata has the real size.
+        """
+        target = self._target(tier)
+        if target.family != "nb3":
+            raise ValidationError(f"Tier {target.tier!r} (family {target.family!r}) cannot upscale")
+        plan = _Plan(
+            contents=[source.to_part()],
+            config={"upscale": resolution},
+            aspect_ratio=None,
+            system_instruction=None,
+            grounding=False,
+            base_meta={
+                "model": target.chain[0],
+                "model_tier": target.tier,
+                "type": "edit",
+                "operation": "upscale",
+                "resolution": resolution,
+                "source_mime_type": source.mime_type,
+                "synthid_watermark": True,
+                "parent_ids": list(parent_ids),
+            },
+        )
+        return await self._run(
+            "image_upscaling",
+            target,
+            1,
+            plan,
+            output_path=output_path,
+            kind="edited",
+            prompt=None,
+            handle_params=handle_params,
+            name_for=lambda i, j, digest, ts: f"upscale_{target.tier}_{ts}_{i}_{j}_{digest}",
+            progress=progress,
+        )
+
     # --- shared pipeline -------------------------------------------------------------
 
     async def _run(
@@ -523,7 +574,7 @@ class ImageEngine:
         *,
         output_path: str | None,
         kind: str,
-        prompt: str,
+        prompt: str | None,
         handle_params: dict[str, Any] | None,
         name_for: Callable[[int, int, str, str], str],
         progress: ProgressHook | None = None,
@@ -553,6 +604,9 @@ class ImageEngine:
                     search = getattr(outcome, "search", None)
                     if search is not None:
                         result.search[i] = search
+                    usage = getattr(outcome, "usage", None)
+                    if usage is not None:
+                        result.usage[i] = usage
             if not successes:
                 raise result.errors[0]
 
@@ -679,7 +733,7 @@ class ImageEngine:
         base_meta: dict[str, Any],
         output_path: str | None,
         kind: str,
-        prompt: str,
+        prompt: str | None,
         handle_params: dict[str, Any] | None,
         name_for: Callable[[int, int, str, str], str],
     ) -> tuple[list[EngineImage], list[Exception]]:
@@ -749,7 +803,7 @@ class ImageEngine:
         default_name: str,
         index: int,
         kind: str,
-        prompt: str,
+        prompt: str | None,
         handle_params: dict[str, Any] | None,
     ) -> EngineImage:
         width, height = size
@@ -801,7 +855,7 @@ class ImageEngine:
         *,
         user_owned: bool,
         kind: str,
-        prompt: str,
+        prompt: str | None,
         params: dict[str, Any] | None,
         model_id: str | None,
         parent_ids: list[str] | None = None,
@@ -858,11 +912,11 @@ class ImageEngine:
         value = getattr(cfg, "default_media_resolution", None)
         return str(getattr(value, "value", value)) if value is not None else None
 
-    def _progress_start(self, operation: str, n: int, prompt: str) -> str | None:
+    def _progress_start(self, operation: str, n: int, prompt: str | None) -> str | None:
         if self.progress is None:
             return None
         return self.progress.start_operation(
-            operation, f"Requesting {n} image(s)...", {"prompt": prompt[:100], "count": n}
+            operation, f"Requesting {n} image(s)...", {"prompt": (prompt or "")[:100], "count": n}
         )
 
     def _progress_end(self, op_id: str | None, error: BaseException | None = None) -> None:

@@ -11,7 +11,7 @@
   in ``NANOBANANA_BUDGET_TZ`` (an IANA name such as ``Asia/Shanghai`` or
   ``UTC``); unset, the server machine's local time zone. Ledger rows store UTC.
 * **Rate limit**: at most ``NANOBANANA_RATE_LIMIT_PER_MINUTE`` generation calls
-  (``generate_image``/``edit_image``) per caller in any 60 seconds, enforced by
+  (``generate_image``/``edit_image``/``upscale_image``) per caller in any 60 seconds, enforced by
   ``GenerationRateLimit``, a FastMCP middleware keeping its own sliding window
   per caller (a ``deque`` of call times on an injectable clock, in process
   memory). It answers with the design 3.8 tool error ``rate_limited``.
@@ -53,13 +53,15 @@ if TYPE_CHECKING:
     from mcp.types import CallToolRequestParams
 
     from .models import TierSpec
+    from .services.gemini_client import TokenUsage
     from .store import StateStore
 
 logger = logging.getLogger(__name__)
 
 EPSILON: Final = 1e-9
 FIRST_WARNING_FRACTION: Final = 0.8  # design 5.3: the first crossing of 80 % of a daily cap
-GENERATION_TOOLS: Final = frozenset({"generate_image", "edit_image"})
+GENERATION_TOOLS: Final = frozenset({"generate_image", "edit_image", "upscale_image"})
+UPSCALE_INPUT_TOKENS: Final = 1120  # per image, whatever its size (Google's upscale page)
 RATE_WINDOW_SECONDS: Final = 60
 PERIODS: Final = ("day", "month")
 SCOPES: Final = ("owner", "global")
@@ -76,6 +78,23 @@ def unit_price(spec: TierSpec, resolution: str | None) -> float | None:
 def estimate_cost(spec: TierSpec, resolution: str | None, images: int) -> float | None:
     price = unit_price(spec, resolution)
     return None if price is None else round(price * images, 4)
+
+
+def upscale_price(spec: TierSpec, resolution: str) -> float | None:
+    """Estimate for one upscaled image: the output price plus the input image's tokens."""
+    price = unit_price(spec, resolution)
+    if price is None or spec.token_price_usd is None:
+        return price
+    return round(price + UPSCALE_INPUT_TOKENS * spec.token_price_usd["input"] / 1e6, 6)
+
+
+def usage_cost(spec: TierSpec, usage: TokenUsage | None) -> float | None:
+    """USD for the tokens Gemini reported; None without counts or without token prices."""
+    prices = spec.token_price_usd
+    if usage is None or prices is None:
+        return None
+    return round((usage.input * prices["input"] + usage.text * prices["text"]
+                  + usage.image * prices["image"]) / 1e6, 6)
 
 
 def _usd(value: float) -> str:
@@ -301,13 +320,16 @@ class SpendLedger:
             raise budget_exceeded(LimitStatus(windows[index][0], spent), estimated)
         return Reservation(entry_id, owner, images, unit_usd, estimated)
 
-    def settle(self, reservation: Reservation, *, images: int, model_id: str | None) -> float:
-        """Keep the estimate for ``images`` (at most the reserved count); refund the rest."""
+    def settle(self, reservation: Reservation, *, images: int, model_id: str | None,
+               actual_usd: float | None = None) -> float:
+        """Keep the estimate for ``images`` (at most the reserved count); refund the rest.
+
+        ``actual_usd``, when known, replaces the estimate."""
         charged = max(0, min(images, reservation.images))
         if charged == 0:
             self.refund(reservation)
             return 0.0
-        amount = round(reservation.unit_usd * charged, 6)
+        amount = round(reservation.unit_usd * charged if actual_usd is None else actual_usd, 6)
         self.state.update_spend(reservation.entry_id, images=charged, est_usd=amount,
                                 model_id=model_id)
         reservation.settled = True
@@ -352,7 +374,7 @@ def caller_owner(ctx: Any = None) -> str:  # noqa: ARG001 (middleware passes the
 class GenerationRateLimit(Middleware):
     """Per-caller sliding window on generation calls (design 6.4), FastMCP middleware.
 
-    Every ``tools/call`` of ``generate_image``/``edit_image`` counts, including
+    Every ``tools/call`` of a tool in ``GENERATION_TOOLS`` counts, including
     the retry round of a spend confirmation. Over the limit, the call returns
     the tool error ``rate_limited`` (retryable) without running the tool.
     ``per_minute`` is read from the running services, so a server without a
@@ -420,4 +442,6 @@ __all__ = [
     "estimate_cost",
     "period_start",
     "unit_price",
+    "upscale_price",
+    "usage_cost",
 ]

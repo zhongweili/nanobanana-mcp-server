@@ -69,7 +69,7 @@ class NanoBananaMCP:
 
         self.server.add_middleware(GenerationRateLimit(self._rate_per_minute))
 
-        # MCP Tasks for long generate/edit calls (design 5.1): NANOBANANA_TASKS=auto
+        # MCP Tasks for long generate/edit/upscale calls (design 5.1): NANOBANANA_TASKS=auto
         # and the [tasks] extra installed. The 0.4 surface never runs as tasks.
         self.tasks_enabled = self._tasks_wanted()
 
@@ -98,7 +98,7 @@ class NanoBananaMCP:
         if not tasks_installed():
             self.logger.info(
                 "MCP Tasks are off: install nanobanana-mcp-server[tasks] to run long "
-                "generate_image/edit_image calls as tasks"
+                "generate_image/edit_image/upscale_image calls as tasks"
             )
             return False
         if self.compat_active:
@@ -112,7 +112,7 @@ class NanoBananaMCP:
         registry = self.registry
         self.server.add_extension(selective_tasks(lambda args: is_slow_call(args, registry)))
         self.server.add_middleware(HideLegacyTaskSupport())
-        self.logger.info("MCP Tasks on: slow generate_image/edit_image calls can run as tasks")
+        self.logger.info("MCP Tasks on: slow generate, edit and upscale calls can run as tasks")
 
     @staticmethod
     def _load_registry(services: "AppServices | None") -> "ModelRegistry":
@@ -149,7 +149,8 @@ class NanoBananaMCP:
         return (
             "Image generation and editing with Google's Gemini image models (nano banana "
             "2 by default, Pro, and Flash). generate_image creates images, edit_image changes "
-            "one; both return image_id handles that later calls accept. list_images lists the "
+            "one, upscale_image enlarges one to 2K, 4K or 8K; all return image_id handles that "
+            "later calls accept. list_images lists the "
             "stored handles, delete_images removes them (dry run by default), list_models "
             "shows the tiers, their capabilities and prices."
         )
@@ -173,6 +174,7 @@ class NanoBananaMCP:
         from ..tools.generate_image import register_generate_image_tool
         from ..tools.list_images import register_list_images_tool
         from ..tools.list_models import register_list_models_tool
+        from ..tools.upscale_image import register_upscale_image_tool
 
         tiers = self.registry.tier_names()
         limits = self.registry.reference_limits()
@@ -213,6 +215,9 @@ class NanoBananaMCP:
                     server, profile=profile
                 ),
                 "list_models": register_list_models_tool,
+                "upscale_image": lambda server: register_upscale_image_tool(
+                    server, profile=profile, preview_default=preview_default, task=task,
+                ),
             }
         for name in sorted(registrations):
             registrations[name](self.server)

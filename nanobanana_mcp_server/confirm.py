@@ -15,7 +15,7 @@ stateless HTTP (no back channel)              the estimate; retry with
                                               ``approved_cost_usd`` >= the estimate
 ============================================  =========================================
 
-``open_spend_gate`` is what ``generate_image`` and ``edit_image`` run before
+``open_spend_gate`` is what the tools that make images run before
 Gemini: estimate, hard caps (no confirmation is offered above a cap), the
 confirmation when needed, then the reservation. ``approved_cost_usd`` is the
 caller's statement of what the user agreed to; the model can fill it in by
@@ -221,14 +221,18 @@ class SpendGate:
     reservation: Reservation | None = None
     charged_usd: float | None = None
 
-    async def settle(self, result: EngineResult) -> None:
-        """Keep the estimate for the images that came back; refund the rest."""
+    async def settle(self, result: EngineResult, *, actual_usd: float | None = None) -> None:
+        """Keep the estimate for the images that came back; refund the rest.
+
+        ``actual_usd`` is what the call cost by Gemini's token counts, when known."""
         images = min(self.n, len(result.images))
-        if self.unit_usd is not None:
+        if actual_usd is not None:
+            self.charged_usd = round(actual_usd, 4)
+        elif self.unit_usd is not None:
             self.charged_usd = round(self.unit_usd * images, 4)
         if self.ledger is not None and self.reservation is not None:
             await asyncio.to_thread(self.ledger.settle, self.reservation, images=images,
-                                    model_id=result.model_id)
+                                    model_id=result.model_id, actual_usd=actual_usd)
 
     def refund(self) -> None:
         """The call failed (or was cancelled): give the whole reservation back.
@@ -256,11 +260,11 @@ def _quote(tool: str, spec: TierSpec, resolution: str | None, n: int, estimated:
            reason: str, check: SpendCheck | None,
            shown: LimitStatus | None = None, *, size: str | None = None,
            note: str | None = None) -> Quote:
-    verb = "Generate" if tool == "generate_image" else "Edit into"
     noun = "image" if n == 1 else "images"
     res = size or (resolution or "1k").upper()
-    message = (f"{verb} {n} {res} {noun} with {spec.display_name}: estimated cost about "
-               f"${estimated:.2f}.")
+    what = {"generate_image": f"Generate {n} {res} {noun}",
+            "upscale_image": f"Upscale {n} {noun} to {res}"}.get(tool, f"Edit into {n} {res} {noun}")
+    message = f"{what} with {spec.display_name}: estimated cost about ${estimated:.2f}."
     if note:
         message += f" {note}"
     # ``shown``: the daily cap whose 80 % mark this call crosses, when that is the
@@ -286,12 +290,13 @@ async def open_spend_gate(
     approved_cost_usd: float | None,
     size: str | None = None,
     note: str | None = None,
+    unit_usd: float | None = None,
 ) -> SpendGate | InputRequiredResult:
     """Check caps, confirm if needed, reserve. Nothing here calls Gemini.
 
     ``resolution`` picks the price. ``size`` is what the user sees instead of it when
     the call sets its own pixel size; ``note`` is added to the confirmation (charges
-    the estimate leaves out).
+    the estimate leaves out). ``unit_usd`` replaces the registry's price per image.
 
     Returns the gate (settle or refund it after the call) or the MRTR
     ``InputRequiredResult`` to hand back. Raises ``budget_exceeded``,
@@ -305,7 +310,7 @@ async def open_spend_gate(
             "approved_cost_usd must be a finite number >= 0 (the amount in USD the user "
             "agreed to); nothing was sent to Gemini.",
             details={"approved_cost_usd": repr(approved_cost_usd)})
-    unit = unit_price(spec, resolution)
+    unit = unit_price(spec, resolution) if unit_usd is None else unit_usd
     gate = SpendGate(unit_usd=unit, n=n)
     policy = services.budget
     if policy is None:  # no spend guard (tests building services by hand)

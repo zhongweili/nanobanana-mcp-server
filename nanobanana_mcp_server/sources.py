@@ -47,7 +47,10 @@ logger = logging.getLogger(__name__)
 
 LOCAL: Final = "local"
 REMOTE: Final = "remote"
-MAX_SOURCE_BYTES: Final = 20 * 1024 * 1024
+# The same limits hold for a file, a URL and an ``image_id`` (a stored 8K result is over the
+# pixel limit either way). 50 MB is about 67 MB of base64: Google's pages give 20 MB or
+# (newer) 100 MB for a whole inline request.
+MAX_SOURCE_BYTES: Final = 50 * 1024 * 1024
 MAX_SOURCE_PIXELS: Final = 50_000_000
 HTTPS_TIMEOUT_SECONDS: Final = 10.0
 # Pillow format name -> MIME type accepted as an input image.
@@ -187,19 +190,24 @@ def classify(source: str) -> str:
 # --- image checks ---------------------------------------------------------------------
 
 
-def check_image_bytes(data: bytes, policy: SourcePolicy, label: str) -> str:
-    """MIME type of ``data`` after Pillow verifies it; size and pixel limits enforced."""
-    if len(data) > policy.max_bytes:
+def _check_limits(label: str, policy: SourcePolicy, *, size_bytes: int | None = None,
+                  pixels: tuple[int, int] | None = None) -> None:
+    """``input_too_large`` over the byte or pixel limit; the same for every kind of source."""
+    if size_bytes is not None and size_bytes > policy.max_bytes:
         raise _fail("input_too_large", f"{label} is larger than {policy.max_bytes} bytes.",
                     max_bytes=policy.max_bytes)
+    if pixels is not None and pixels[0] * pixels[1] > policy.max_pixels:
+        raise _fail("input_too_large", f"{label} has {pixels[0]}x{pixels[1]} pixels; the limit is "
+                    f"{policy.max_pixels} pixels.", max_pixels=policy.max_pixels)
+
+
+def check_image_bytes(data: bytes, policy: SourcePolicy, label: str) -> str:
+    """MIME type of ``data`` after Pillow verifies it; size and pixel limits enforced."""
+    _check_limits(label, policy, size_bytes=len(data))
     try:
         with PILImage.open(io.BytesIO(data)) as im:
             fmt = im.format or ""
-            width, height = im.size
-            if width * height > policy.max_pixels:
-                raise _fail("input_too_large",
-                            f"{label} has {width}x{height} pixels; the limit is "
-                            f"{policy.max_pixels} pixels.", max_pixels=policy.max_pixels)
+            _check_limits(label, policy, pixels=im.size)
             im.verify()
     except ToolCallError:
         raise
@@ -518,6 +526,8 @@ class SourceResolver:
                             "another handle.", image_id=image_id, expired_at=raw.expires_at)
             raise _fail("image_not_found", f"{label}: no image with handle {image_id}.",
                         image_id=image_id)
+        _check_limits(label, self.policy, size_bytes=rec.size_bytes,
+                      pixels=(rec.width, rec.height) if rec.width and rec.height else None)
         found = store.read_image(image_id) if store is not None else None
         if found is None:
             raise _fail("image_not_found", f"{label}: the file behind {image_id} is missing.",

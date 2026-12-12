@@ -809,6 +809,8 @@ class DeleteReport:
 def make_thumbnail(data: bytes) -> bytes:
     """JPEG, long edge at most 512px, stepping quality down to aim for <= 80 KB."""
     with PILImage.open(io.BytesIO(data)) as im:
+        # A JPEG is decoded at a reduced size, so an 8K one does not take 200 MB here.
+        im.draft(None, (2 * THUMB_LONG_EDGE, 2 * THUMB_LONG_EDGE))
         im.load()
         if im.mode in ("RGBA", "LA", "P"):
             rgba = im.convert("RGBA")

@@ -24,6 +24,8 @@ classifiers = [
 dependencies = [
     "fastmcp>=4.2,<5",
     "google-genai>=3.8.0,<4",
+    # The HTTP client google-genai 3.x sends through; imported for its timeout exception.
+    "httpx2>=2,<3",
     "pillow>=10.4.0",
     "python-dotenv>=1.0.1",
     "pydantic>=2.0.0; python_version < '3.15'",

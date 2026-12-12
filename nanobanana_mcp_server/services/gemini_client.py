@@ -8,6 +8,7 @@ from dataclasses import dataclass
 import importlib
 import logging
 import random
+import re
 import time
 from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
@@ -99,10 +100,33 @@ class SearchAttribution:
     suggestions_html: str | None = None
 
 
+@dataclass(frozen=True)
+class TokenUsage:
+    """Tokens of one response, by what they cost: input, image output, other output."""
+
+    input: int
+    image: int
+    text: int  # text and thinking
+
+
 class ResponseImages(list[bytes]):
-    """The image bytes of one response, plus the search attribution it carried."""
+    """The image bytes of one response, plus its search attribution and token counts."""
 
     search: SearchAttribution | None = None
+    usage: TokenUsage | None = None
+
+
+# A tag such as ``<b>`` or ``</b>``; a lone ``<`` ("a < b") is not one.
+_HTML_TAG = re.compile(r"</?[A-Za-z][^<>]*>")
+
+
+def _plain_title(title: object) -> str:
+    """A source title without the HTML tags Google puts around the matched words."""
+    return " ".join(_HTML_TAG.sub("", str(title or "")).split())[:200]
+
+
+def _tokens(value: object) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 def _reason_name(value: object) -> str | None:
@@ -258,8 +282,11 @@ class GeminiClient:
         alone or next to web search. ``config`` may hold ``custom_size``
         (``"1920x1080"``, instead of ``resolution`` and ``aspect_ratio``) and
         ``background`` (``transparent`` | ``opaque``); callers check that the tier
-        supports them.
+        supports them. ``{"upscale": "4k"}`` is a request of its own kind: only the task
+        and the target size (``build_upscale_config``).
         """
+        if config and config.get("upscale"):
+            return self.build_upscale_config(config["upscale"])
         config_kwargs: dict[str, Any] = {"response_modalities": ["TEXT", "IMAGE"]}
 
         image_config_kwargs: dict[str, Any] = {}
@@ -298,6 +325,18 @@ class GeminiClient:
         elif enable_grounding:
             config_kwargs["tools"] = [gx.Tool(google_search=gx.GoogleSearch())]
         return gx.GenerateContentConfig(**config_kwargs)
+
+    @staticmethod
+    def build_upscale_config(resolution: str) -> gx.GenerateContentConfig:
+        """The config of an upscale request, whose contents are the image alone.
+
+        Google rejects a prompt, an aspect ratio, a system instruction and tools next to
+        the task; thinking is ignored.
+        """
+        return gx.GenerateContentConfig(
+            response_modalities=["IMAGE"],
+            image_config=gx.ImageConfig(task=gx.ImageTask.UPSCALE, image_size=resolution.upper()),
+        )
 
     def _filter_parameters(self, config: dict[str, Any]) -> dict[str, Any]:
         """Keep only the parameters the current model supports."""
@@ -437,9 +476,28 @@ class GeminiClient:
             limiter=limiter,
         )
         images = ResponseImages(self.extract_images(response))
+        images.usage = self.extract_usage(response)
         if image_search:
             images.search = self.extract_search(response)
         return images
+
+    @staticmethod
+    def extract_usage(response: Any) -> TokenUsage | None:
+        """Token counts of ``usage_metadata``, or None when it holds no output count.
+
+        Output tokens without a breakdown by modality count as image tokens, the dearer kind.
+        """
+        metadata = getattr(response, "usage_metadata", None)
+        output = _tokens(getattr(metadata, "candidates_token_count", None))
+        if not output:
+            return None
+        image = sum(_tokens(getattr(d, "token_count", None))
+                    for d in getattr(metadata, "candidates_tokens_details", None) or []
+                    if _reason_name(getattr(d, "modality", None)) == "IMAGE")
+        image = min(image, output) or output
+        return TokenUsage(
+            input=_tokens(getattr(metadata, "prompt_token_count", None)), image=image,
+            text=output - image + _tokens(getattr(metadata, "thoughts_token_count", None)))
 
     @staticmethod
     def extract_search(response: Any) -> SearchAttribution | None:
@@ -456,8 +514,9 @@ class GeminiClient:
             source = image or web
             url = getattr(image, "source_uri", None) or getattr(web, "uri", None)
             if url and urlsplit(url).scheme in ("http", "https"):
-                title = getattr(source, "title", None) or getattr(source, "domain", None) or url
-                pages.setdefault(url, " ".join(title.split())[:200])
+                title = (_plain_title(getattr(source, "title", None))
+                         or _plain_title(getattr(source, "domain", None)) or url[:200])
+                pages.setdefault(url, title)
         entry = getattr(metadata, "search_entry_point", None)
         html = getattr(entry, "rendered_content", None) or None
         if not queries and not pages and html is None:

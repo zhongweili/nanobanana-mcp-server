@@ -1,4 +1,4 @@
-"""MCP Tasks for long ``generate_image`` / ``edit_image`` calls (design 5.1, 5.4).
+"""MCP Tasks for long ``generate_image`` / ``edit_image`` / ``upscale_image`` calls (design 5.1, 5.4).
 
 A call runs as a task (``io.modelcontextprotocol/tasks``, served by the optional
 ``fastmcp-tasks`` package: ``pip install 'nanobanana-mcp-server[tasks]'``) only
@@ -10,7 +10,7 @@ when all three hold:
 2. ``NANOBANANA_TASKS`` is ``auto`` (the default) and the extra is installed;
 3. the call is predicted to be slow (``is_slow_call``): ``n > 1``, a 2K, 4K or 8K
    resolution (or a ``custom_size`` billed as 2K), the Pro tier (also when ``auto`` resolves to it), or
-   ``thinking_level`` ``high``.
+   ``thinking_level`` ``high``. ``upscale_image`` always counts as slow (2K or more).
 
 A task can only ask for the spend confirmation through ``input_required``,
 which the client answers with an elicitation. A client that declared Tasks but
@@ -60,7 +60,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-TASK_TOOLS: Final = ("generate_image", "edit_image")
+TASK_TOOLS: Final = ("generate_image", "edit_image", "upscale_image")
+ALWAYS_SLOW_TOOLS: Final = frozenset({"upscale_image"})
 # Design 5.1: the framework's 5 s default is slow for generations of tens of seconds.
 POLL_INTERVAL: Final = timedelta(seconds=2)
 SLOW_RESOLUTIONS: Final = frozenset({"2k", "4k", "8k"})
@@ -72,7 +73,7 @@ def tasks_installed() -> bool:
 
 
 def task_config() -> TaskConfig:
-    """The ``task=`` of ``generate_image`` and ``edit_image``: tasks optional, 2 s polls."""
+    """The ``task=`` of the tools in ``TASK_TOOLS``: tasks optional, 2 s polls."""
     return TaskConfig(mode="optional", poll_interval=POLL_INTERVAL)
 
 
@@ -125,7 +126,8 @@ def selective_tasks(is_slow: Callable[[Mapping[str, Any]], bool]) -> ServerExten
 
         async def intercept_tool_call(self, params: Any, context: Any, call_next: Any) -> Any:
             if params.name in TASK_TOOLS and (
-                    not is_slow(params.arguments or {}) or not client_can_elicit(context)):
+                    not (params.name in ALWAYS_SLOW_TOOLS or is_slow(params.arguments or {}))
+                    or not client_can_elicit(context)):
                 return await call_next()
             return await super().intercept_tool_call(params, context, call_next)
 
@@ -151,6 +153,7 @@ class HideLegacyTaskSupport(Middleware):
 
 
 __all__ = [
+    "ALWAYS_SLOW_TOOLS",
     "POLL_INTERVAL",
     "TASK_TOOLS",
     "HideLegacyTaskSupport",

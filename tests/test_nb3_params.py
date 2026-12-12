@@ -25,6 +25,7 @@ from nanobanana_mcp_server.core.exceptions import ToolCallError, ValidationError
 from nanobanana_mcp_server.engine import InputImage
 from nanobanana_mcp_server.models import load_registry
 from nanobanana_mcp_server.services import model_config_for
+from nanobanana_mcp_server.services.gemini_client import GeminiClient
 from nanobanana_mcp_server.sizes import parse_custom_size, resolve_custom_size
 from nanobanana_mcp_server.store import ImageStore, make_thumbnail
 from nanobanana_mcp_server.tasks import is_slow_call
@@ -468,6 +469,22 @@ def test_image_search_is_rejected_on_other_tiers(tmp_path: Path, tier: str) -> N
     assert err["details"] == {"tier": tier, "parameter": "enable_image_search", "value": True,
                               "supported_tiers": ["nb2", "nb3"]}
     assert calls_of(services) == []
+
+
+@pytest.mark.parametrize(("title", "domain", "shown"), [
+    ("<b>Resplendent</b> quetzal", None, "Resplendent quetzal"),
+    ('Quetzal <a href="https://x.example">photos</a><br/> | <B>Birds</B>', None,
+     "Quetzal photos | Birds"),
+    ("wings < 1 m > tail <3", None, "wings < 1 m > tail <3"),  # no tags
+    ("<b></b>", "birds.example", "birds.example"),
+    (None, None, "https://birds.example/q"),
+])
+def test_source_titles_have_no_html_tags(title: str | None, domain: str | None,
+                                         shown: str) -> None:
+    chunk = gx.GroundingChunk(image=gx.GroundingChunkImage(
+        source_uri="https://birds.example/q", title=title, domain=domain))
+    search = GeminiClient.extract_search(searched_response(grounding_chunks=[chunk]))
+    assert search is not None and search.sources == ((shown, "https://birds.example/q"),)
 
 
 def test_search_attribution_is_returned_per_response_and_not_stored(

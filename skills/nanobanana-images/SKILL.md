@@ -1,11 +1,11 @@
 ---
 name: nanobanana-images
-description: Generate and edit images with the nanobanana MCP server (Gemini image models). Use when the user wants a picture, illustration, logo, poster, product shot, sticker, icon or other visual asset created, or an existing image changed, restyled or combined with others, and the generate_image / edit_image tools are available. Covers keeping image_id handles across calls, choosing a model tier and resolution, spend confirmations and limits, saving results into the project, and recovering from tool errors.
+description: Generate and edit images with the nanobanana MCP server (Gemini image models). Use when the user wants a picture, illustration, logo, poster, product shot, sticker, icon or other visual asset created, or an existing image changed, restyled, enlarged or combined with others, and the generate_image / edit_image tools are available. Covers keeping image_id handles across calls, choosing a model tier and resolution, spend confirmations and limits, saving results into the project, and recovering from tool errors.
 ---
 
 # nanobanana-images
 
-The nanobanana MCP server wraps Google's Gemini image models in five tools. This
+The nanobanana MCP server wraps Google's Gemini image models in six tools. This
 Skill says which tool to call, which arguments matter, and what to do with each
 result and error. Prompt-writing advice is in
 [references/prompting.md](references/prompting.md); multi-step flows (iterative
@@ -18,6 +18,7 @@ edits, compositing, style transfer, posters with text) are in
 |---|---|
 | `generate_image` | Create new images from a text prompt, optionally guided by reference images |
 | `edit_image` | Change one existing image by instruction; always returns new images, the original is untouched |
+| `upscale_image` | Enlarge one existing image to 2K, 4K or 8K without changing it; no prompt |
 | `list_images` | Find handles of images made earlier (newest first) |
 | `delete_images` | Remove stored images; dry run unless told otherwise |
 | `list_models` | See the tiers, their capabilities and the price per image |
@@ -65,8 +66,8 @@ Arguments worth knowing (all but `prompt` are optional):
   `opaque`, on `nb3` only; `auto` leaves it to the model. With `transparent`, describe
   no backdrop in the prompt. Thumbnails show transparent areas as white: the stored
   file has the alpha.
-- `reference_images`: up to 3 images, on `nb3` up to 14. Google caps a whole request
-  at 20 MB of inline images, so use small files when you pass many.
+- `reference_images`: up to 3 images, on `nb3` up to 14. Google caps the size
+  of a whole request, so use small files when you pass many.
 - `negative_prompt`: things to keep out of the picture.
 - `thinking_level`: `low` or `high`, `nb2` and `nb3` only. `high` helps crowded
   compositions. On `nb3`, `low` is sent as MINIMAL (the model has no LOW level) and
@@ -93,11 +94,45 @@ edit_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", instruction="Make the sky sto
   must stay. Name what must not move: the subject, the framing, the text.
 - `reference_images` (up to 2, on `nb3` up to 13) brings in a style reference or an
   object to add.
+- `mask` limits the change to one area, on `nb3` only (see below).
 - `custom_size` and `background` work as in `generate_image`. To cut a subject out:
   `nb3` with `background="transparent"` and "remove the background, keep the subject".
 - `resolution` empty lets the model follow the source image.
 - Every edit returns a new handle. Chain edits by editing the newest handle;
   go back to an older handle to branch.
+
+### Change only one area: `mask`
+
+```
+edit_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", mask="~/projects/shop/mask.png", instruction="Replace the window with a round porthole", model_tier="nb3")
+```
+
+- The mask is a PNG with exactly the width and height of `image`: pure white where
+  the image may change, pure black everywhere else. No grey, no soft edges, no
+  transparency. Draw it with a script (Pillow, ImageMagick) from the size in
+  `images[].width` and `images[].height`.
+- `image` must be opaque and between 512x512 and 2048x2048 pixels of area. Leave
+  `resolution`, `aspect_ratio` and `custom_size` out: the result has the size of `image`.
+  For 4K or 8K, upscale the result.
+- Do not promise the user that the rest stays identical pixel for pixel. The whole
+  image is encoded anew: the black area keeps its content, with tiny differences. If
+  exact pixels matter, paste the white area of the result back into the original.
+
+## Upscale
+
+```
+upscale_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", resolution="4k")
+```
+
+- No prompt and no other options: it enlarges what is there. To change the picture,
+  use `edit_image` first and upscale last.
+- `resolution` is `2k` (default), `4k` or `8k`, and must not be below the size of the
+  image. `8k` needs an image of more than 2048x1024 pixels of area or a side of at least
+  4096: go to `2k` first, then upscale that result to `8k`.
+- The result can be smaller than asked (512x512 asked to `2k` came back as 1024x1024).
+  Read `images[].width` and `images[].height` and tell the user the real size.
+- It always runs on `nb3` and costs that tier's price for the resolution; the booked
+  cost is lower when the result comes back smaller.
 
 ## Choosing a tier and resolution
 
@@ -107,7 +142,7 @@ registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill)
 | Tier | Good for | 1K | 2K | 4K | 8K |
 |---|---|---|---|---|---|
 | `nb2` | Default. Fast, good quality, text rendering, extreme ratios, thinking | $0.067 | $0.101 | $0.151 | — |
-| `nb3` | Nano Banana 3, opt-in. Everything `nb2` does, plus `8k`, `custom_size`, `background`, 14 references | $0.0336 | $0.0504 | $0.113 | $0.3402 |
+| `nb3` | Nano Banana 3, opt-in. Everything `nb2` does, plus `8k`, `custom_size`, `background`, `mask`, 14 references | $0.0336 | $0.0504 | $0.113 | $0.3402 |
 | `pro` | Complex scenes, dense or long text, highest fidelity | $0.134 | $0.134 | $0.24 | — |
 | `flash` | Cheapest drafts and simple images | $0.039 | — | — | — |
 
@@ -119,11 +154,11 @@ registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill)
   `1k`. An unsupported mix fails with `unsupported_combination`, naming the tiers
   that do support it.
 - `nb3` is not the default: use it when the user asks for it or needs `8k`, an
-  exact pixel size, a transparent background or more than 3 references. An
+  exact pixel size, a transparent background, a masked edit or more than 3 references. An
   `8k` image is about 67 megapixels and tens of megabytes: use it for print or very
   large assets, not drafts, and expect `preview="full"` to fall back to a thumbnail. An `8k` image (about 67 MP)
   is over the 50 MP limit for edit sources, so `edit_image` on it fails with
-  `input_too_large`: generate at `4k` if the image will be edited afterwards.
+  `input_too_large`, by handle or by path: edit first, and upscale to `8k` last.
 - Drafting many options: `n` up to 4 at `1k`, then edit or regenerate the winner.
 
 ## Spend: confirmations and limits
@@ -153,8 +188,8 @@ The server estimates each call's cost (price × images) before calling Gemini.
 
 ## Long calls
 
-Calls with `n` above 1, `2k`, `4k` or `8k`, the `pro` tier or `thinking_level="high"`
-take tens of seconds. Clients that support MCP Tasks get them as a task and poll;
+Calls with `n` above 1, `2k`, `4k` or `8k`, the `pro` tier or `thinking_level="high"`,
+and every `upscale_image` call, take tens of seconds. Clients that support MCP Tasks get them as a task and poll;
 others wait for the result while progress notifications arrive. Either way, wait
 for the result and do not send the same call again while one is running: a
 repeated call is generated and paid for again.
@@ -222,7 +257,7 @@ A failed call returns `isError` with a JSON body
 | `image_not_found` | Wrong or deleted handle, or a missing file: call `list_images` and pick a valid one |
 | `image_expired` | The retention period ended: regenerate, or use another handle |
 | `source_not_allowed` | Use an absolute path inside the allowed directories (no `..`, no relative path); for URLs the server must allow `https://` sources. Otherwise ask the user to move the file or set `NANOBANANA_ALLOWED_DIRS` |
-| `input_too_large` | The source is over 20 MB or 50 megapixels: use a smaller version |
+| `input_too_large` | The source is over 50 MB or 50 megapixels (67.1 for `upscale_image`): use a smaller version |
 | `confirmation_required` | Ask the user, then retry with `approved_cost_usd` (see Spend) |
 | `spend_declined` | Stop; offer a cheaper alternative |
 | `budget_exceeded` | Stop; tell the user the limit and when it resets |

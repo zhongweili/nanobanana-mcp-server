@@ -54,6 +54,7 @@ TIER_MODEL_ENV: Final = {
 }
 FAMILIES: Final = ("nb2", "nb3", "pro", "flash")
 RESOLUTIONS: Final = ("1k", "2k", "4k", "8k")
+TOKEN_KINDS: Final = ("input", "text", "image")
 SUPPORT_KEYS: Final = (
     "thinking", "grounding", "extreme_aspect", "background", "custom_size", "image_search",
     "mask",
@@ -69,7 +70,7 @@ _TIER_NAME_RE: Final = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _TIER_KEYS: Final = frozenset(
     {
         "display_name", "family", "candidates", "max_resolution", "max_reference_images",
-        "supports", "timeout_s", "price_usd",
+        "supports", "timeout_s", "price_usd", "token_price_usd",
     }
 )
 _TOP_KEYS: Final = frozenset({"default_tier", "tiers"})
@@ -100,6 +101,8 @@ class TierSpec:
     pinned_by: str | None = None
     # Input images one request may carry; ``edit_image`` counts the edited image too.
     max_reference_images: int = DEFAULT_MAX_REFERENCE_IMAGES
+    # USD per million tokens by ``TOKEN_KINDS``; None: costs stay at the estimate.
+    token_price_usd: Mapping[str, float] | None = None
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -177,6 +180,17 @@ def _merge_layer(merged: dict[str, Any], layer: Mapping[str, Any], source: str) 
                 target[key] = value
 
 
+def _is_price_table(table: Any, keys: tuple[str, ...]) -> bool:
+    return isinstance(table, dict) and all(
+        k in keys
+        and isinstance(v, int | float)
+        and not isinstance(v, bool)
+        and math.isfinite(v)
+        and v >= 0
+        for k, v in table.items()
+    )
+
+
 def _spec(name: str, raw: Mapping[str, Any], sources: str) -> TierSpec:
     where = f"[tiers.{name}] ({sources})"
     if not _TIER_NAME_RE.match(name) or name == AUTO_TIER:
@@ -217,16 +231,17 @@ def _spec(name: str, raw: Mapping[str, Any], sources: str) -> TierSpec:
     ):
         raise ModelRegistryError(f"{where}: timeout_s must be a finite positive number")
     prices = raw.get("price_usd", {})
-    if not isinstance(prices, dict) or not all(
-        k in RESOLUTIONS
-        and isinstance(v, int | float)
-        and not isinstance(v, bool)
-        and math.isfinite(v)
-        and v >= 0
-        for k, v in prices.items()
-    ):
+    if not _is_price_table(prices, RESOLUTIONS):
         raise ModelRegistryError(
             f"{where}: price_usd maps {list(RESOLUTIONS)} to finite prices >= 0"
+        )
+    token_prices = raw.get("token_price_usd")
+    if token_prices is not None and not (
+        _is_price_table(token_prices, TOKEN_KINDS) and len(token_prices) == len(TOKEN_KINDS)
+    ):
+        raise ModelRegistryError(
+            f"{where}: token_price_usd needs all of {list(TOKEN_KINDS)}, as finite prices >= 0 "
+            "per million tokens"
         )
     display = raw.get("display_name", name)
     if not isinstance(display, str) or not display.strip():
@@ -241,6 +256,8 @@ def _spec(name: str, raw: Mapping[str, Any], sources: str) -> TierSpec:
         timeout_s=float(timeout),
         price_usd={k: float(prices[k]) for k in RESOLUTIONS if k in prices},
         max_reference_images=max_refs,
+        token_price_usd=(None if token_prices is None
+                         else {k: float(v) for k, v in token_prices.items()}),
     )
 
 

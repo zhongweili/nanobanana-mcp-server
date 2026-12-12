@@ -20,10 +20,10 @@ Call sequences for common jobs. Handles in the examples (`img_…`) stand for th
    edit_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", instruction="Make the sunflower slightly smaller and move it to the right third; keep the child and the colours unchanged")
    ```
 
-3. Render the final version at full size and save it into the project:
+3. Enlarge the final version and save it into the project:
 
    ```
-   edit_image(image="img_2B8D4F6H8J0K2M4N6P8Q0R2S4T", instruction="Keep everything exactly as it is; render at higher resolution with clean edges", resolution="4k", output_path="~/projects/garden-app/assets/hero.png")
+   upscale_image(image="img_2B8D4F6H8J0K2M4N6P8Q0R2S4T", resolution="4k", output_path="~/projects/garden-app/assets/hero.png")
    ```
 
    Report `images[].output_file` to the user: if `assets/hero.png` already
@@ -36,6 +36,30 @@ tree. Keep a short list of the handles and what each one is ("v1 original",
 "v2 stormy sky", "v3 stormy sky + rain"). To try a different direction, edit an
 older handle instead of the newest one. If the list is lost, `list_images` shows
 recent images newest first, with `kind` set to `edited` for edits.
+
+## Change one area and leave the rest alone
+
+Draw the mask with a script: black, the size of the image, with the area to change in
+white and no smoothing. Then:
+
+```
+edit_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", mask="~/projects/shop/mask.png", instruction="Replace the poster on the wall with a framed map", model_tier="nb3")
+```
+
+Reuse the mask's handle from `inputs` for further tries on the same image. The mask fits
+only images of its own size.
+
+## Print size from a small image
+
+`8k` does not take a small image, so go up in two steps and check the real size of each
+result:
+
+```
+upscale_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", resolution="2k")
+upscale_image(image="img_2B8D4F6H8J0K2M4N6P8Q0R2S4T", resolution="8k", output_path="~/projects/shop/print/poster.jpg")
+```
+
+If the first result came back at about 1024x1024, run `2k` on it once more before `8k`.
 
 ## Put an object into a scene
 

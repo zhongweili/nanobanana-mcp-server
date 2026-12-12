@@ -17,7 +17,7 @@ import pytest
 from nanobanana_mcp_server.config.settings import ServerConfig, resolve_profile
 from nanobanana_mcp_server.core.server import NanoBananaMCP
 from nanobanana_mcp_server.store import ImageStore
-from tests._fakes import tool_app
+from tests._fakes import png_bytes, tool_app
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 REQUESTED_PROFILE = os.environ.get("NANOBANANA_PROFILE")
 MODERN = "2026-07-28"
-IMAGE_TOOLS = ("edit_image", "generate_image")
+IMAGE_TOOLS = ("edit_image", "generate_image", "upscale_image")
 
 
 @pytest.fixture
@@ -79,7 +79,9 @@ async def test_remote_results_carry_no_server_path(
             image_id = gen.structured_content["images"][0]["image_id"]
             edit = await client.call_tool("edit_image", {"image": image_id,
                                                          "instruction": "bluer"})
-        for result in (gen, edit):
+            source = store.store_bytes(png_bytes((64, 64)), kind="generated").image_id
+            upscaled = await client.call_tool("upscale_image", {"image": source})
+        for result in (gen, edit, upscaled):
             dumped = json.dumps(result.structured_content) + result.content[0].text
             assert str(tmp_path) not in dumped
             assert "path" not in result.structured_content["images"][0]

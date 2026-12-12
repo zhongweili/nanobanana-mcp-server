@@ -27,6 +27,13 @@ def test_server_json_versions_match() -> None:
     assert [p["version"] for p in manifest["packages"]] == [__version__]
 
 
+def test_the_sdk_and_its_http_client_are_declared() -> None:
+    """``gemini_client`` imports both; a transitive install is not a declaration."""
+    manifest = json.loads((ROOT / "fastmcp.json").read_text(encoding="utf-8"))["server"]
+    for deps in (_pyproject()["project"]["dependencies"], manifest["dependencies"]):
+        assert {"google-genai>=3.8.0,<4", "httpx2>=2,<3"} <= set(deps)
+
+
 def test_fastmcp_json_matches_pyproject() -> None:
     manifest = json.loads((ROOT / "fastmcp.json").read_text(encoding="utf-8"))["server"]
     assert manifest["version"] == __version__

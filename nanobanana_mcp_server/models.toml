@@ -38,8 +38,12 @@
 #   https://docs.cloud.google.com/gemini/platform/models/capabilities/image-generation
 #   https://docs.cloud.google.com/gemini/platform/models/capabilities/transparent-images
 #   https://docs.cloud.google.com/gemini/platform/models/capabilities/mask-edit-images
+#   https://docs.cloud.google.com/gemini/platform/models/capabilities/upscale-images
 #   https://aistudio.google.com/docs/image-generation?generate-content=true
 # Prices are USD per output image, Gemini Developer API paid tier, not batch.
+# `token_price_usd` (optional: input, text and image output, per million tokens) is what
+# upscale_image books after a call, from the token counts Gemini returns; without it the
+# estimate stands. If you override one of the two price tables, override both.
 # The "-preview" IDs are no longer listed there; they stay as fallbacks for
 # endpoints or projects that still serve only the preview names.
 
@@ -69,6 +73,7 @@ supports = { thinking = true, grounding = true, extreme_aspect = true, backgroun
 timeout_s = 300
 # $30 / 1M image tokens, per the model page: 1K 0.0336, 2K 0.0504, 4K 0.113, 8K 0.3402.
 price_usd = { "1k" = 0.0336, "2k" = 0.0504, "4k" = 0.113, "8k" = 0.3402 }
+token_price_usd = { input = 1.5, text = 7.5, image = 30 }
 
 [tiers.pro]
 display_name = "Nano Banana Pro (Gemini 3 Pro Image)"

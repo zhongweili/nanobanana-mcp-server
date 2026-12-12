@@ -128,7 +128,7 @@ async def test_remote_profile_ignores_compat() -> None:
     async with Client(server) as client:
         names = [t.name for t in await client.list_tools()]
     assert names == ["delete_images", "edit_image", "generate_image", "list_images",
-                     "list_models"]
+                     "list_models", "upscale_image"]
 
 
 # --- generate_image with the old parameter names -------------------------------------------

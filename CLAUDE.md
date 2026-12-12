@@ -6,8 +6,8 @@ Guidance for Claude Code (claude.ai/code) when working in this repository.
 
 **Nano Banana MCP Server** (`nanobanana-mcp-server` on PyPI): a FastMCP 4 server that
 lets agents generate and edit images with Google's Gemini image models. Version 0.6
-serves five tools: `generate_image`, `edit_image`, `list_images`, `delete_images`,
-`list_models`; images are referenced by `image_id` handles stored in SQLite. User
+serves six tools: `generate_image`, `edit_image`, `upscale_image`, `list_images`,
+`delete_images`, `list_models`; images are referenced by `image_id` handles stored in SQLite. User
 documentation is `README.md`; upgrade notes are `docs/MIGRATION-0.6.md`; how an
 agent should use the tools is the companion Skill in `skills/nanobanana-images/`.
 
@@ -57,6 +57,7 @@ uv run nanobanana-mcp-server --help
 | `store.py` | `ImageStore` = `StateStore` (SQLite, WAL) + `BlobStore` (files); handles, retention, 0.4 import, safe deletion |
 | `sources.py` | Image sources: handles, local paths (allowed dirs, no `..`), optional HTTPS with SSRF guards; `output_path` rules |
 | `sizes.py` | `custom_size` parsing, Google's limits, which price applies |
+| `nb3_inputs.py` | Nano Banana 3 input rules: mask and base image, upscale limits |
 | `budget.py`, `confirm.py` | Spend guard: estimates, ledger, hard limits, rate limit; confirmation across protocol eras (MRTR, elicit, `confirmation_required`) |
 | `tasks.py`, `progress.py` | MCP Tasks for slow calls (`[tasks]` extra, `NANOBANANA_TASKS`); per-image progress |
 | `tools/` | One module per tool; `image_common.py` builds results and errors; `compat.py` is the 0.4 surface |

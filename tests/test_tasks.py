@@ -378,6 +378,8 @@ async def test_fast_calls_stay_inline(
     ("generate_image", {"thinking_level": "high"}),
     ("edit_image", {"n": 2}),
     ("edit_image", {"model_tier": "pro"}),
+    ("upscale_image", {}),  # always slow, whatever the arguments
+    ("upscale_image", {"resolution": "4k"}),
 ])
 async def test_slow_calls_become_tasks(
     tmp_path: Path, store: ImageStore, models: FakeModels, created: list[str],
@@ -388,8 +390,10 @@ async def test_slow_calls_become_tasks(
         base: dict[str, Any] = {"prompt": "x", "preview": "none"}
     else:
         src = tmp_path / "src.png"
-        src.write_bytes(png_bytes())
-        base = {"image": str(src), "instruction": "make it blue", "preview": "none"}
+        src.write_bytes(png_bytes((64, 64)))
+        base = {"image": str(src), "preview": "none"}
+        if tool == "edit_image":
+            base["instruction"] = "make it blue"
     async with Client(server, mode=MODERN, elicitation_handler=User(models)) as client:
         result = await client.call_tool(tool, {**base, **args})
     assert result.is_error is False, result.content
