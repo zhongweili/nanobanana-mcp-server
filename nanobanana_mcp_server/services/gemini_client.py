@@ -36,6 +36,7 @@ from ..core.exceptions import (
     NoImageReturnedError,
     RateLimitedError,
     SafetyBlockedError,
+    UpstreamConnectionError,
     UpstreamServerError,
     UpstreamTimeoutError,
 )
@@ -62,6 +63,18 @@ with contextlib.suppress(ImportError):
 with contextlib.suppress(ImportError):  # google-genai uses aiohttp when it is installed
     _not_sent.append(importlib.import_module("aiohttp").ClientConnectorError)
 NOT_SENT_ERRORS = tuple(_not_sent)
+
+# The connection failed once the request may have been on its way: a read or write error,
+# or the other side hanging up. NOT_SENT_ERRORS holds subclasses of some: catch it first.
+_dropped: list[type[Exception]] = [httpx2.NetworkError, httpx2.RemoteProtocolError]
+with contextlib.suppress(ImportError):
+    _httpx = importlib.import_module("httpx")
+    _dropped += [_httpx.NetworkError, _httpx.RemoteProtocolError]
+with contextlib.suppress(ImportError):
+    _aiohttp = importlib.import_module("aiohttp")
+    _dropped += [_aiohttp.ServerDisconnectedError, _aiohttp.ClientOSError,
+                 _aiohttp.ClientPayloadError]
+DROPPED_ERRORS = tuple(_dropped)
 
 # finish_reason / block_reason names that mean "withheld for safety or policy".
 SAFETY_REASONS = frozenset(
@@ -468,6 +481,14 @@ class GeminiClient:
                 except NOT_SENT_ERRORS:
                     charge.cleared()
                     raise
+                except DROPPED_ERRORS as e:
+                    # Not retried, and the charge stays possible. The exception's text can
+                    # name hosts or proxies, so only its type is logged.
+                    self.logger.error(f"Connection to Gemini failed: {type(e).__name__}")
+                    raise UpstreamConnectionError(
+                        "The connection to Gemini failed after the request went out, "
+                        "so there is no answer"
+                    ) from e
                 except genai_errors.APIError as e:
                     if isinstance(e.code, int) and 400 <= e.code < 500:
                         charge.cleared()

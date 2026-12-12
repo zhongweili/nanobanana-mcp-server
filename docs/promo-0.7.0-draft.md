@@ -49,7 +49,7 @@ https://github.com/zhongweili/nanobanana-mcp-server
 
 **让 agent 用上完整的 Nano Banana 3**
 
-Nano Banana 3 不只是出图更便宜（官方标价 1K 每张 0.0336 美元，另收少量输入和思考费用）。它还能输出透明背景、按蒙版改图、放大到 8K，把海报做成文字可编辑的 SVG。Nano Banana MCP Server 0.7.0 把这些能力都接进了 MCP，agent 可以直接调用。
+Nano Banana 3 出图的官方标价是 1K 每张 0.0336 美元，另收少量输入和思考费用。它还能输出透明背景、按蒙版改图、放大到 8K，把海报做成文字可编辑的 SVG。Nano Banana MCP Server 0.7.0 把这些能力都接进了 MCP，agent 可以直接调用。
 
 几个用法：
 
@@ -59,7 +59,7 @@ Nano Banana 3 不只是出图更便宜（官方标价 1K 每张 0.0336 美元，
 4. **拆图做动效**：`layer_image(format="png")` 返回补全的背景和一张张透明前景，按从后到前排列。层数和位置由模型决定，叠回去不一定和原图完全重合。
 5. **成图再放大**：先用 1K 试稿，选定后用 `upscale_image` 放大，最高 8K。实际尺寸可能小于请求的档位，结果里会写明。
 
-花钱的事不交给运气：每次调用前先估价，超过 0.5 美元先问你，默认每天最多 10 美元，agent 传什么参数都改不了这个上限。请求发出后超时或取消，也按预估额计入，避免反复重试悄悄花钱。
+花钱的事不交给运气：每次调用前先估价，超过 0.5 美元先问你，默认每日限额 10 美元，agent 传什么参数都改不了这个上限。请求发出后超时或取消，也按预估额计入，避免反复重试悄悄花钱。
 
 默认模型仍是 Nano Banana 2，原有的工具和参数照旧。要用 Nano Banana 3，告诉 agent 用 `nb3` 即可。
 
@@ -95,7 +95,7 @@ https://github.com/zhongweili/nanobanana-mcp-server
 
 **All of Nano Banana 3, from your agent**
 
-Nano Banana 3 does more than generate images at a lower price ($0.0336 per 1K image on Google's price list, plus a little for input and thinking). It can return transparent backgrounds, edit inside a mask, upscale to 8K, and draw a poster as an SVG whose text stays text. Nano Banana MCP Server 0.7.0 makes all of that available over MCP.
+Nano Banana 3 is listed at $0.0336 per 1K image on Google's price list, plus a little for input and thinking. It can return transparent backgrounds, edit inside a mask, upscale to 8K, and draw a poster as an SVG whose text stays text. Nano Banana MCP Server 0.7.0 makes all of that available over MCP.
 
 What you can do with it:
 

@@ -167,6 +167,68 @@ def test_unexpected_errors_are_judged_the_same_way(tmp_path: Path, store, error:
     assert booked(store) == rows
 
 
+SECRET = "AIza-secret via proxy.internal:3128"
+
+
+@pytest.mark.parametrize("tool", TOOLS)
+def test_every_tool_reports_a_dropped_connection(tmp_path: Path, store, tool: str) -> None:
+    server, services = app(tmp_path, store, httpx2.ReadError(SECRET))
+    result = call_tool(server, store, tool)
+    err = error_of(result)
+    assert err["code"] == "upstream_error" and err["retryable"] is True
+    [(_, usd)] = booked(store)
+    assert err["details"] == {"booked_usd": pytest.approx(usd)}
+    assert SECRET not in result.content[0].text
+    assert len(models_of(services, ModelTier.NB3).calls) == 1  # not sent again
+
+
+@pytest.mark.parametrize("outcomes", [
+    [httpx2.ReadError(SECRET)],
+    [httpx2.WriteError(SECRET)],
+    [httpx2.RemoteProtocolError(SECRET)],  # the other side hung up
+    [httpx2.CloseError(SECRET)],
+    [api_error_for_tests(503), httpx2.ReadError(SECRET)],
+    [api_error_for_tests(429), httpx2.RemoteProtocolError(SECRET)],
+], ids=["read", "write", "disconnect", "close", "503-then-read", "429-then-disconnect"])
+def test_a_dropped_connection_is_an_upstream_error(tmp_path: Path, store, outcomes: list,
+                                                   caplog: pytest.LogCaptureFixture) -> None:
+    server, _ = app(tmp_path, store, *outcomes)
+    result = generate(server)
+    err = error_of(result)
+    assert (err["code"], err["retryable"]) == ("upstream_error", True)
+    assert err["details"] == {"booked_usd": pytest.approx(UNIT)}
+    assert booked(store) == [(1, pytest.approx(UNIT))]
+    assert SECRET not in result.content[0].text and SECRET not in caplog.text
+
+
+@pytest.mark.parametrize(("outcomes", "code"), [
+    ([httpx2.ConnectError("refused")], None),  # never sent: not a dropped connection
+    ([httpx2.ProxyError("no proxy")], None),
+    ([httpx2.ConnectTimeout("no route")], "upstream_timeout"),
+    ([httpx2.ReadTimeout("slow")], "upstream_timeout"),
+    ([api_error_for_tests(400)], "upstream_error"),
+    ([ValueError("bad request")], None),
+], ids=["connect", "proxy", "connect-timeout", "read-timeout", "400", "other"])
+def test_other_failures_are_not_reported_as_dropped(tmp_path: Path, store, outcomes: list,
+                                                    code: str | None) -> None:
+    server, _ = app(tmp_path, store, *outcomes)
+    result = generate(server)
+    assert result.is_error
+    assert "after the request went out" not in result.content[0].text
+    if code is None:
+        assert not result.structured_content and not result.content[0].text.startswith("{")
+    else:
+        assert error_of(result)["code"] == code
+
+
+def test_a_dropped_image_among_successes_is_named(tmp_path: Path, store) -> None:
+    server, _ = app(tmp_path, store, image_response(png_bytes()), httpx2.ReadError(SECRET))
+    structured = generate(server, n=2).structured_content
+    warnings = " ".join(structured["warnings"])
+    assert "upstream_error" in warnings and SECRET not in warnings
+    assert booked(store) == [(2, pytest.approx(2 * UNIT))]
+
+
 def test_images_that_could_not_be_saved_stay_booked(tmp_path: Path, store,
                                                     monkeypatch: pytest.MonkeyPatch) -> None:
     server, services = app(tmp_path, store)

@@ -112,6 +112,13 @@ class UpstreamTimeoutError(GeminiCallError):
     retryable = True
 
 
+class UpstreamConnectionError(GeminiCallError):
+    """The connection failed after the request may have gone out: no answer to read."""
+
+    code = "upstream_error"
+    retryable = True
+
+
 class SafetyBlockedError(GeminiCallError):
     """Gemini refused the prompt or withheld the image for safety reasons."""
 
