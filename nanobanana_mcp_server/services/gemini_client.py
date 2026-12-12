@@ -86,6 +86,25 @@ class RetryPolicy:
         return base + base * self.jitter * rand
 
 
+@dataclass(frozen=True)
+class SearchAttribution:
+    """What Google requires to be shown with an image made with Google Image Search.
+
+    ``sources`` are the web pages the results came from; ``suggestions_html`` is the
+    Search Suggestions snippet, to be displayed unmodified.
+    """
+
+    queries: tuple[str, ...] = ()
+    sources: tuple[tuple[str, str], ...] = ()  # (title, page URL)
+    suggestions_html: str | None = None
+
+
+class ResponseImages(list[bytes]):
+    """The image bytes of one response, plus the search attribution it carried."""
+
+    search: SearchAttribution | None = None
+
+
 def _reason_name(value: object) -> str | None:
     """Enum or string reason -> upper-case name; None when absent."""
     if value is None:
@@ -229,12 +248,17 @@ class GeminiClient:
         *,
         system_instruction: str | None = None,
         enable_grounding: bool = False,
+        image_search: bool = False,
     ) -> gx.GenerateContentConfig:
         """GenerateContentConfig for this model.
 
         ``system_instruction`` goes into the config field (not the contents), and
         ``enable_grounding`` attaches the ``google_search`` tool when the model
-        supports grounding.
+        supports grounding. ``image_search`` attaches it with the image search type,
+        alone or next to web search. ``config`` may hold ``custom_size``
+        (``"1920x1080"``, instead of ``resolution`` and ``aspect_ratio``) and
+        ``background`` (``transparent`` | ``opaque``); callers check that the tier
+        supports them.
         """
         config_kwargs: dict[str, Any] = {"response_modalities": ["TEXT", "IMAGE"]}
 
@@ -247,6 +271,12 @@ class GeminiClient:
             image_size = resolution_map.get(resolution.lower(), "1K")
             image_config_kwargs["image_size"] = image_size
             self.logger.info(f"Setting image_size={image_size} for resolution={resolution}")
+        custom_size = config.get("custom_size") if config else None
+        if custom_size:
+            image_config_kwargs["image_size"] = custom_size
+        background = config.get("background") if config else None
+        if background:
+            image_config_kwargs["background"] = gx.Background[background.upper()]
         if image_config_kwargs:
             config_kwargs["image_config"] = gx.ImageConfig(**image_config_kwargs)
 
@@ -254,11 +284,19 @@ class GeminiClient:
 
         if system_instruction:
             config_kwargs["system_instruction"] = system_instruction
-        if enable_grounding:
-            if self.supports_grounding:
-                config_kwargs["tools"] = [gx.Tool(google_search=gx.GoogleSearch())]
-            else:
-                self.logger.info(f"Grounding is not supported by {self.model_name}, ignoring")
+        if enable_grounding and not self.supports_grounding:
+            self.logger.info(f"Grounding is not supported by {self.model_name}, ignoring")
+            enable_grounding = False
+        if image_search:
+            search_types = gx.SearchTypes(
+                web_search=gx.WebSearch() if enable_grounding else None,
+                image_search=gx.ImageSearch(),
+            )
+            config_kwargs["tools"] = [
+                gx.Tool(google_search=gx.GoogleSearch(search_types=search_types))
+            ]
+        elif enable_grounding:
+            config_kwargs["tools"] = [gx.Tool(google_search=gx.GoogleSearch())]
         return gx.GenerateContentConfig(**config_kwargs)
 
     def _filter_parameters(self, config: dict[str, Any]) -> dict[str, Any]:
@@ -267,9 +305,12 @@ class GeminiClient:
             return {}
 
         filtered: dict[str, Any] = {}
-        for param in ["temperature", "top_p", "top_k", "max_output_tokens"]:
-            if param in config:
-                filtered[param] = config[param]
+        sampling = [p for p in ("temperature", "top_p", "top_k", "max_output_tokens")
+                    if p in config]
+        if getattr(self.gemini_config, "accepts_sampling_params", True):
+            filtered.update({p: config[p] for p in sampling})
+        elif sampling:
+            self.logger.warning(f"{self.model_name} does not accept {sampling}; not sent")
 
         if isinstance(self.gemini_config, NanoBanana2Config):
             if "thinking_level" in config:
@@ -303,6 +344,7 @@ class GeminiClient:
         *,
         system_instruction: str | None = None,
         enable_grounding: bool = False,
+        image_search: bool = False,
         model: str | None = None,
         limiter: AbstractAsyncContextManager[Any] | None = None,
     ) -> Any:
@@ -321,6 +363,7 @@ class GeminiClient:
             aspect_ratio,
             system_instruction=system_instruction,
             enable_grounding=enable_grounding,
+            image_search=image_search,
         )
         model_id = model or self.model_name
         api_kwargs = {"model": model_id, "contents": contents, "config": request_config}
@@ -375,20 +418,55 @@ class GeminiClient:
         *,
         system_instruction: str | None = None,
         enable_grounding: bool = False,
+        image_search: bool = False,
         model: str | None = None,
         limiter: AbstractAsyncContextManager[Any] | None = None,
-    ) -> list[bytes]:
-        """One request; returns its image bytes or raises a ``GeminiCallError``."""
+    ) -> ResponseImages:
+        """One request; returns its image bytes or raises a ``GeminiCallError``.
+
+        With ``image_search`` the result's ``search`` holds what must be shown with them.
+        """
         response = await self.generate_content(
             contents,
             config,
             aspect_ratio,
             system_instruction=system_instruction,
             enable_grounding=enable_grounding,
+            image_search=image_search,
             model=model,
             limiter=limiter,
         )
-        return self.extract_images(response)
+        images = ResponseImages(self.extract_images(response))
+        if image_search:
+            images.search = self.extract_search(response)
+        return images
+
+    @staticmethod
+    def extract_search(response: Any) -> SearchAttribution | None:
+        """Queries, source pages and Search Suggestions of a grounded response, or None."""
+        candidates = getattr(response, "candidates", None) or [None]
+        metadata = getattr(candidates[0], "grounding_metadata", None)
+        if metadata is None:
+            return None
+        queries = [*(getattr(metadata, "image_search_queries", None) or []),
+                   *(getattr(metadata, "web_search_queries", None) or [])]
+        pages: dict[str, str] = {}  # page URL -> title, in order
+        for chunk in getattr(metadata, "grounding_chunks", None) or []:
+            image, web = getattr(chunk, "image", None), getattr(chunk, "web", None)
+            source = image or web
+            url = getattr(image, "source_uri", None) or getattr(web, "uri", None)
+            if url and urlsplit(url).scheme in ("http", "https"):
+                title = getattr(source, "title", None) or getattr(source, "domain", None) or url
+                pages.setdefault(url, " ".join(title.split())[:200])
+        entry = getattr(metadata, "search_entry_point", None)
+        html = getattr(entry, "rendered_content", None) or None
+        if not queries and not pages and html is None:
+            return None
+        return SearchAttribution(
+            queries=tuple(dict.fromkeys(queries)),
+            sources=tuple((title, url) for url, title in pages.items()),
+            suggestions_html=html,
+        )
 
     def extract_images(self, response: Any) -> list[bytes]:
         """Image bytes of the first candidate.

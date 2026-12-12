@@ -65,7 +65,9 @@ def test_cached_listing_makes_no_call_and_matches_the_design_shape(tmp_path: Pat
     assert nb2["model_id"] == NB2_GA
     assert nb2["display_name"].startswith("Nano Banana 2")
     assert nb2["max_resolution"] == "4k"
-    assert nb2["supports"] == {"thinking": True, "grounding": True, "extreme_aspect": True}
+    assert nb2["supports"] == {"thinking": True, "grounding": True, "extreme_aspect": True,
+                               "background": False, "custom_size": False, "image_search": True}
+    assert nb2["max_reference_images"] == 3
     assert nb2["price_usd"] == {"1k": 0.067, "2k": 0.101, "4k": 0.151}
     assert nb2["candidates"] == [
         {"model_id": NB2_GA, "status": "unknown", "checked_at": None, "source": None},
@@ -74,6 +76,7 @@ def test_cached_listing_makes_no_call_and_matches_the_design_shape(tmp_path: Pat
     nb3 = tier(payload, "nb3")
     assert nb3["model_id"] == "gemini-nano-banana-3"
     assert nb3["family"] == "nb3" and nb3["max_resolution"] == "8k"
+    assert all(nb3["supports"].values()) and nb3["max_reference_images"] == 14
     assert nb3["price_usd"] == {"1k": 0.0336, "2k": 0.0504, "4k": 0.113, "8k": 0.3402}
     assert [t["tier"] for t in payload["tiers"]] == ["nb2", "nb3", "pro", "flash"]
 

@@ -175,6 +175,7 @@ class NanoBananaMCP:
         from ..tools.list_models import register_list_models_tool
 
         tiers = self.registry.tier_names()
+        limits = self.registry.reference_limits()
         task = None
         if self.tasks_enabled:
             from ..tasks import task_config
@@ -202,11 +203,11 @@ class NanoBananaMCP:
                 ),
                 "edit_image": lambda server: register_edit_image_tool(
                     server, tiers, profile=profile, preview_default=preview_default,
-                    task=task,
+                    task=task, reference_limits=limits,
                 ),
                 "generate_image": lambda server: register_generate_image_tool(
                     server, tiers, profile=profile, preview_default=preview_default,
-                    task=task,
+                    task=task, reference_limits=limits,
                 ),
                 "list_images": lambda server: register_list_images_tool(
                     server, profile=profile

@@ -16,7 +16,7 @@ edits, compositing, style transfer, posters with text) are in
 
 | Tool | Use it to |
 |---|---|
-| `generate_image` | Create new images from a text prompt, optionally guided by up to 3 reference images |
+| `generate_image` | Create new images from a text prompt, optionally guided by reference images |
 | `edit_image` | Change one existing image by instruction; always returns new images, the original is untouched |
 | `list_images` | Find handles of images made earlier (newest first) |
 | `delete_images` | Remove stored images; dry run unless told otherwise |
@@ -57,12 +57,27 @@ Arguments worth knowing (all but `prompt` are optional):
 - `aspect_ratio`: `1:1`, `16:9`, `9:16`, `4:3`, `3:4`, `3:2`, `2:3`, `4:5`, `5:4`,
   `21:9`; the extreme `4:1`, `1:4`, `8:1`, `1:8` need a tier with extreme ratios (`nb2`, `nb3`).
   Set the ratio here, not in the prompt.
+- `custom_size`: exact pixels, such as `custom_size="1920x1080"`, on `nb3` only. Ratio
+  1:8 to 8:1, area between 512x512 and 2048x2048. Leave `resolution` and `aspect_ratio`
+  out when you use it; `aspect_ratio` or a `resolution` above `1k` next to it is an
+  error. It costs the 1K price up to 1024x1024 pixels of area, the 2K price above.
+- `background`: `transparent` (PNG with alpha, for stickers, icons, cut-outs) or
+  `opaque`, on `nb3` only; `auto` leaves it to the model. With `transparent`, describe
+  no backdrop in the prompt. Thumbnails show transparent areas as white: the stored
+  file has the alpha.
+- `reference_images`: up to 3 images, on `nb3` up to 14. Google caps a whole request
+  at 20 MB of inline images, so use small files when you pass many.
 - `negative_prompt`: things to keep out of the picture.
 - `thinking_level`: `low` or `high`, `nb2` and `nb3` only. `high` helps crowded
   compositions. On `nb3`, `low` is sent as MINIMAL (the model has no LOW level) and
   leaving it empty gives the model's default, MEDIUM.
 - `enable_grounding`: `true` lets the model use Google Search for real-world facts
   (current landmarks, real products). Off by default; `nb2`, `nb3` and `pro` only.
+- `enable_image_search`: `true` lets the model look at web images (what a rare bird, a
+  building or a product looks like), on `nb2` and `nb3`. Not for people. Off by default.
+  Google bills each search on top of the estimate. When the result has entries in
+  `search`, you must show the user the `sources` links and the search suggestions
+  (`suggestions_html`) together with the image.
 - `preview`: what the result inlines per image: `thumbnail` (512px JPEG, default),
   `full` (the original, capped by size) or `none`. Use `none` when you do not need
   to look at the image yourself; use `full` to check small text or fine detail.
@@ -76,7 +91,10 @@ edit_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", instruction="Make the sky sto
 
 - `image` is the one image to change; `instruction` says what to change and what
   must stay. Name what must not move: the subject, the framing, the text.
-- `reference_images` (0 to 2) brings in a style reference or an object to add.
+- `reference_images` (up to 2, on `nb3` up to 13) brings in a style reference or an
+  object to add.
+- `custom_size` and `background` work as in `generate_image`. To cut a subject out:
+  `nb3` with `background="transparent"` and "remove the background, keep the subject".
 - `resolution` empty lets the model follow the source image.
 - Every edit returns a new handle. Chain edits by editing the newest handle;
   go back to an older handle to branch.
@@ -89,7 +107,7 @@ registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill)
 | Tier | Good for | 1K | 2K | 4K | 8K |
 |---|---|---|---|---|---|
 | `nb2` | Default. Fast, good quality, text rendering, extreme ratios, thinking | $0.067 | $0.101 | $0.151 | — |
-| `nb3` | Nano Banana 3, opt-in. Everything `nb2` does, plus `8k` | $0.0336 | $0.0504 | $0.113 | $0.3402 |
+| `nb3` | Nano Banana 3, opt-in. Everything `nb2` does, plus `8k`, `custom_size`, `background`, 14 references | $0.0336 | $0.0504 | $0.113 | $0.3402 |
 | `pro` | Complex scenes, dense or long text, highest fidelity | $0.134 | $0.134 | $0.24 | — |
 | `flash` | Cheapest drafts and simple images | $0.039 | — | — | — |
 
@@ -100,7 +118,8 @@ registry of 0.6.0 prices, in USD per output image (estimates, not Google's bill)
 - `pro` has no `thinking_level` and no extreme ratios; `flash` has neither and only
   `1k`. An unsupported mix fails with `unsupported_combination`, naming the tiers
   that do support it.
-- `nb3` is not the default: use it when the user asks for it or needs `8k`. An
+- `nb3` is not the default: use it when the user asks for it or needs `8k`, an
+  exact pixel size, a transparent background or more than 3 references. An
   `8k` image is about 67 megapixels and tens of megabytes: use it for print or very
   large assets, not drafts, and expect `preview="full"` to fall back to a thumbnail. An `8k` image (about 67 MP)
   is over the 50 MP limit for edit sources, so `edit_image` on it fails with
@@ -127,6 +146,8 @@ The server estimates each call's cost (price × images) before calling Gemini.
   `NANOBANANA_MONTHLY_BUDGET_USD` in the server configuration.
 - **`rate_limited`**: too many generations in a minute (default 10). Wait a minute,
   then retry.
+- Search queries (`enable_grounding`, `enable_image_search`) are billed by Google on
+  top and are in no estimate or limit. Tell the user when you turn them on.
 - `cost.estimated_usd` in each result is what the call booked;
   `cost.budget_remaining_usd` is what is left of the tightest daily limit.
 

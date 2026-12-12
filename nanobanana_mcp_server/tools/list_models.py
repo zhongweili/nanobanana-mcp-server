@@ -32,7 +32,8 @@ def _summary(payload: dict[str, Any]) -> str:
         pinned = f", pinned by {tier['pinned_by']}" if tier["pinned_by"] else ""
         lines.append(
             f"- {tier['tier']}: {tier['display_name']} -> {current}{pinned} "
-            f"(max {tier['max_resolution']}; {prices} per image)"
+            f"(max {tier['max_resolution']}, {tier['max_reference_images']} input images; "
+            f"{prices} per image)"
         )
         lines.extend(
             f"    {c['model_id']}: {c['status']}" + (f" ({c['source']})" if c["source"] else "")

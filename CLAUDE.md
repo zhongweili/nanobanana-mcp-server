@@ -56,6 +56,7 @@ uv run nanobanana-mcp-server --help
 | `models.py`, `models.toml` | Model registry: tiers, candidate IDs, capabilities, prices; env and file overrides; `model_status` |
 | `store.py` | `ImageStore` = `StateStore` (SQLite, WAL) + `BlobStore` (files); handles, retention, 0.4 import, safe deletion |
 | `sources.py` | Image sources: handles, local paths (allowed dirs, no `..`), optional HTTPS with SSRF guards; `output_path` rules |
+| `sizes.py` | `custom_size` parsing, Google's limits, which price applies |
 | `budget.py`, `confirm.py` | Spend guard: estimates, ledger, hard limits, rate limit; confirmation across protocol eras (MRTR, elicit, `confirmation_required`) |
 | `tasks.py`, `progress.py` | MCP Tasks for slow calls (`[tasks]` extra, `NANOBANANA_TASKS`); per-image progress |
 | `tools/` | One module per tool; `image_common.py` builds results and errors; `compat.py` is the 0.4 surface |

@@ -275,6 +275,8 @@ class NanoBanana2Config(ProImageConfig):
     THINKING_LEVELS: ClassVar[dict[str, str]] = {"low": "LOW", "high": "HIGH"}
     # Vertex AI: the configured region (GCP_REGION) is used as is.
     vertex_global_only: ClassVar[bool] = False
+    # Sampling parameters may be sent (nothing in this server sets them by itself).
+    accepts_sampling_params: ClassVar[bool] = True
 
     @classmethod
     def from_env(cls) -> "NanoBanana2Config":
@@ -291,6 +293,8 @@ class NanoBanana3Config(NanoBanana2Config):
     tool's ``low`` is sent as MINIMAL, and nothing is sent unless the caller asks
     (``thinking_default`` False: the model's MEDIUM default applies). On Vertex AI
     the model is served only on the ``global`` endpoint; regional ones answer 404.
+    Google rejects ``temperature``, ``topP``, ``topK`` and ``seed`` with 400 and asks
+    to leave ``maxOutputTokens`` out, so none of them is ever sent.
     """
 
     model_name: str = "gemini-nano-banana-3"
@@ -299,6 +303,7 @@ class NanoBanana3Config(NanoBanana2Config):
     thinking_default: bool = False
     THINKING_LEVELS: ClassVar[dict[str, str]] = {"low": "MINIMAL", "high": "HIGH"}
     vertex_global_only: ClassVar[bool] = True
+    accepts_sampling_params: ClassVar[bool] = False
 
     @classmethod
     def from_env(cls) -> "NanoBanana3Config":

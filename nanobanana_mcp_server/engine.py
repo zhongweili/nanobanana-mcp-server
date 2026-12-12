@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from .config.settings import ModelTier, ThinkingLevel
     from .core.progress_tracker import ProgressTracker
     from .models import ModelRegistry
-    from .services.gemini_client import GeminiClient
+    from .services.gemini_client import GeminiClient, SearchAttribution
     from .store import ImageStore
 
 logger = logging.getLogger(__name__)
@@ -163,6 +163,9 @@ class EngineResult:
     # Set when a candidate other than the first in the tier's chain served the call.
     fallback_from: str | None = None
     warnings: list[str] = field(default_factory=list)
+    # Image search only: what must be shown with the images of each response
+    # (key: the images' ``response_index``). Never stored.
+    search: dict[int, SearchAttribution] = field(default_factory=dict)
 
     @property
     def previews(self) -> list[MCPImage]:
@@ -189,6 +192,28 @@ class _Target:
     legacy: bool = False
 
 
+def _output_options(
+    target: _Target,
+    background: str | None,
+    custom_size: str | None,
+    *,
+    image_search: bool = False,
+) -> dict[str, Any]:
+    """The request options that are sent only when asked for; ``auto`` sends nothing."""
+    options: dict[str, Any] = {}
+    if background and background != "auto":
+        options["background"] = background
+    if custom_size:
+        options["custom_size"] = custom_size
+    if target.family == "flash" and (options or image_search):
+        # This family sends the prompt only, whatever the registry claims it supports.
+        raise ValidationError(
+            f"Tier {target.tier!r} (family 'flash') takes no background, custom_size or "
+            "image search"
+        )
+    return options
+
+
 def _tier_name(tier: ModelTier | str) -> str:
     return str(getattr(tier, "value", tier)).strip().lower()
 
@@ -203,6 +228,7 @@ class _Plan:
     system_instruction: str | None
     grounding: bool
     base_meta: dict[str, Any]
+    image_search: bool = False
 
 
 def enhance_prompt_for_pro(prompt: str, resolution: str | None, negative_prompt: str | None) -> str:
@@ -299,6 +325,9 @@ class ImageEngine:
         resolution: str | None = "high",
         thinking_level: ThinkingLevel | str | None = None,
         enable_grounding: bool = False,
+        image_search: bool = False,
+        background: str | None = None,
+        custom_size: str | None = None,
         output_path: str | None = None,
         handle_params: dict[str, Any] | None = None,
         parent_ids: Sequence[str] = (),
@@ -307,8 +336,10 @@ class ImageEngine:
         """Text (plus optional reference images) to ``n`` images, requested concurrently.
 
         ``enable_grounding`` attaches the Google Search tool (NB2/Pro only); it is
-        off unless the caller asks for it. ``progress`` hears when each request
-        starts and finishes.
+        off unless the caller asks for it. ``image_search`` adds Google Image Search.
+        ``custom_size`` (``"1920x1080"``) replaces ``resolution`` and ``aspect_ratio``.
+        Whether the tier supports these is the caller's check (``check_combination``).
+        ``progress`` hears when each request starts and finishes.
         """
         _check_count(n)
         target = self._target(tier)
@@ -316,6 +347,9 @@ class ImageEngine:
         cfg = client.gemini_config
         flash = target.family == "flash"
         parts = [img.to_part() for img in input_images]  # validates MIME before any call
+        output = _output_options(target, background, custom_size, image_search=image_search)
+        if custom_size:
+            resolution = None
 
         if flash:
             text = prompt + (f"\n\nConstraints (avoid): {negative_prompt}" if negative_prompt else "")
@@ -328,7 +362,7 @@ class ImageEngine:
                     allow_extreme=bool(getattr(cfg, "supports_extreme_aspect_ratios", False)),
                 )
             text = enhance_prompt_for_pro(prompt, resolution, negative_prompt)
-            config = {"resolution": resolution}
+            config = {"resolution": resolution, **output}
             level = self._thinking_value(cfg, thinking_level)
             if level:
                 config["thinking_level"] = level
@@ -354,6 +388,7 @@ class ImageEngine:
                     "media_resolution": self._media_resolution(cfg),
                     "grounding_enabled": grounding,
                     "enhanced_prompt": text,
+                    **output,
                 }
             )
 
@@ -364,6 +399,7 @@ class ImageEngine:
             system_instruction=system_instruction,
             grounding=grounding,
             base_meta=base_meta,
+            image_search=image_search,
         )
         prefix = "gen" if flash else target.tier
         return await self._run(
@@ -392,11 +428,14 @@ class ImageEngine:
         references: Sequence[InputImage] = (),
         resolution: str | None = None,
         aspect_ratio: str | None = None,
+        background: str | None = None,
+        custom_size: str | None = None,
         parent_ids: Sequence[str] = (),
         progress: ProgressHook | None = None,
     ) -> EngineResult:
         """Edit one source image (plus optional reference images); ``n`` requests run
-        concurrently. ``resolution`` None lets the model follow the source image."""
+        concurrently. ``resolution`` None lets the model follow the source image;
+        ``custom_size`` and ``background`` are as in ``generate``."""
         _check_count(n)
         target = self._target(tier)
         client = target.client
@@ -404,6 +443,9 @@ class ImageEngine:
         flash = target.family == "flash"
         part = source.to_part()  # validates MIME before any call
         ref_parts = [img.to_part() for img in references]
+        output = _output_options(target, background, custom_size)
+        if custom_size:
+            resolution = None
         if aspect_ratio and not flash:
             validate_aspect_ratio_string(
                 aspect_ratio,
@@ -415,6 +457,8 @@ class ImageEngine:
         config: dict[str, Any] | None = {"thinking_level": level} if level else None
         if resolution and not flash:
             config = {**(config or {}), "resolution": resolution}
+        if output:
+            config = {**(config or {}), **output}
         base_meta: dict[str, Any] = {
             "model": target.chain[0],
             "model_tier": target.tier,
@@ -430,6 +474,7 @@ class ImageEngine:
             base_meta["thinking_level"] = level
             base_meta["media_resolution"] = self._media_resolution(cfg)
             base_meta["resolution"] = resolution
+            base_meta.update(output)
 
         plan = _Plan(
             contents=[part, *ref_parts, text],
@@ -491,6 +536,9 @@ class ImageEngine:
                     raise outcome
                 else:
                     successes.append((i, outcome))
+                    search = getattr(outcome, "search", None)
+                    if search is not None:
+                        result.search[i] = search
             if not successes:
                 raise result.errors[0]
 
@@ -542,6 +590,7 @@ class ImageEngine:
                 plan.aspect_ratio,
                 system_instruction=plan.system_instruction,
                 enable_grounding=plan.grounding,
+                image_search=plan.image_search,
                 model=None if target.legacy else model_id,
             )
             outcomes = await self._request_all(n, call, limiter=limiter, progress=progress)

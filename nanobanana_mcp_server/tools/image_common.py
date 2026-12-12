@@ -33,11 +33,12 @@ from ..core.exceptions import (
 from ..store import PathEscapeError, make_thumbnail
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
+    from collections.abc import Mapping, Sequence
 
     from ..engine import EngineResult
     from ..models import ModelRegistry, TierSpec
     from ..services import AppServices
+    from ..sizes import CustomSize
     from ..sources import ResolvedSource
 
 logger = logging.getLogger(__name__)
@@ -49,6 +50,7 @@ AspectRatio = Literal[
 Resolution = Literal["1k", "2k", "4k", "8k"]
 ThinkingLevel = Literal["low", "high"]
 Preview = Literal["thumbnail", "full", "none"]
+Background = Literal["auto", "transparent", "opaque"]
 
 EXTREME_ASPECT_RATIOS: Final = ("4:1", "1:4", "8:1", "1:8")
 _RES_RANK: Final = {"1k": 1, "2k": 2, "4k": 3, "8k": 4}
@@ -102,8 +104,8 @@ RETENTION_NOTE: Final = (
 TIER_HELP: Final = (
     "Model tier. 'auto' is the configured default tier and never upgrades on its own. "
     "Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, "
-    "grounding); an unsupported combination is an error naming the tiers that support "
-    "it. See list_models for model IDs, capabilities and prices."
+    "grounding, background, custom_size, image search, number of reference images); an "
+    "unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices."
 )
 PREVIEW_HELP: Final = (
     "What to inline per image: 'thumbnail' (512px JPEG), 'full' (the original; falls "
@@ -115,11 +117,37 @@ COST_HELP: Final = (
     "user, then retry with at least the estimated amount. It never lifts the daily or "
     "monthly spending limits."
 )
+BACKGROUND_HELP: Final = (
+    "'transparent' returns a PNG with an alpha channel, 'opaque' forces a solid "
+    "background; 'auto' (the default) leaves it to the model. nb3 only. With "
+    "'transparent', describe the subject and no backdrop (no 'white background', no "
+    "checkerboard)."
+)
+CUSTOM_SIZE_HELP: Final = (
+    "Exact output size in pixels, 'WIDTHxHEIGHT' such as '1920x1080'. nb3 only. Aspect "
+    "ratio 1:8 to 8:1, area between 512x512 and 2048x2048. It replaces resolution and "
+    "aspect_ratio: leave both out (aspect_ratio or a resolution other than '1k' next to "
+    "it is an error). Priced as 1K up to 1024x1024 pixels of area, as 2K above."
+)
+SEARCH_COST_NOTE: Final = (
+    "Google bills its search queries separately; they are not part of this estimate."
+)
 OUTPUT_HELP: Final = (
     "Also save a copy at this local file or directory (ending with '/'). The file name "
     "must end with .png, .jpg, .jpeg, .webp or .gif; existing files are never "
     "overwritten (a numbered name is used); must be inside the allowed directories."
 )
+
+
+def reference_limits_text(limits: Mapping[str, int], *, taken: int = 0) -> str:
+    """``up to 3 (nb2, pro, flash) or 14 (nb3)``; ``taken`` images are already spoken for."""
+    by_limit: dict[int, list[str]] = {}
+    for tier, limit in limits.items():
+        by_limit.setdefault(max(0, limit - taken), []).append(tier)
+    if len(by_limit) == 1:
+        return f"up to {next(iter(by_limit))}"
+    return "up to " + " or ".join(
+        f"{limit} ({', '.join(tiers)})" for limit, tiers in sorted(by_limit.items()))
 
 
 # --- capability checks -------------------------------------------------------------------
@@ -143,8 +171,17 @@ def check_combination(
     aspect_ratio: str | None = None,
     thinking_level: str | None = None,
     grounding: bool = False,
+    background: str | None = None,
+    custom_size: CustomSize | None = None,
+    image_search: bool = False,
+    references: int = 0,
+    edited: int = 0,
 ) -> TierSpec:
-    """The tier's spec, or ``unsupported_combination`` for the first unsupported value."""
+    """The tier's spec, or ``unsupported_combination`` for the first unsupported value.
+
+    ``edited`` counts the images to edit: they share the tier's
+    ``max_reference_images`` with the ``references``.
+    """
     spec = registry.get(tier)
     specs = list(registry.tiers.values())
     if resolution and _RES_RANK[resolution] > _RES_RANK[spec.max_resolution]:
@@ -155,12 +192,42 @@ def check_combination(
          "extreme_aspect"),
         ("thinking_level", thinking_level, "thinking"),
         ("enable_grounding", True if grounding else None, "grounding"),
+        ("background", background if background != "auto" else None, "background"),
+        ("custom_size", str(custom_size) if custom_size else None, "custom_size"),
+        ("enable_image_search", True if image_search else None, "image_search"),
     )
     for parameter, value, key in checks:
         if value is not None and not spec.supports.get(key, False):
             raise _unsupported(spec, parameter, value,
                                [t.name for t in specs if t.supports.get(key, False)])
+    if custom_size is not None:  # a registry may cap a tier below 2K
+        rank = _RES_RANK[custom_size.billed_as]
+        if rank > _RES_RANK[spec.max_resolution]:
+            raise _unsupported(spec, "custom_size", str(custom_size), [
+                t.name for t in specs
+                if t.supports.get("custom_size", False) and _RES_RANK[t.max_resolution] >= rank])
+    limit = spec.max_reference_images - edited
+    if references > limit:
+        able = [t.name for t in specs if t.max_reference_images - edited >= references]
+        where = f"Supported by: {', '.join(able)}." if able else "No configured tier takes more."
+        raise ToolCallError(
+            "unsupported_combination",
+            f"Tier '{spec.name}' takes at most {limit} reference_images, got {references}. "
+            f"{where}",
+            details={"tier": spec.name, "parameter": "reference_images", "value": references,
+                     "limit": limit, "supported_tiers": able},
+        )
     return spec
+
+
+def optional_request(background: str, size: CustomSize | None) -> dict[str, Any]:
+    """The entries of a result's ``request`` that appear only when the call set them."""
+    request: dict[str, Any] = {}
+    if size is not None:
+        request["custom_size"] = str(size)
+    if background != "auto":
+        request["background"] = background
+    return request
 
 
 # --- errors --------------------------------------------------------------------------------
@@ -234,11 +301,23 @@ def output_schema(local: bool) -> dict[str, Any]:
                 "n_requested": {"type": "integer"}, "n_returned": {"type": "integer"},
                 "resolution": _nullable("string"), "aspect_ratio": _nullable("string"),
                 "thinking_level": _nullable("string"), "grounding": {"type": "boolean"},
+                # Present only when the call set them.
+                "custom_size": {"type": "string"}, "background": {"type": "string"},
+                "image_search": {"type": "boolean"},
             }},
             "cost": {**obj, "properties": {
                 "estimated_usd": _nullable("number"), "confirmed": {"type": "boolean"},
-                "budget_remaining_usd": _nullable("number"),
+                "budget_remaining_usd": _nullable("number"), "note": {"type": "string"},
             }},
+            # Present only with enable_image_search: one entry per response that searched.
+            "search": {"type": "array", "items": {**obj, "properties": {
+                "image_ids": {"type": "array", "items": _nullable("string")},
+                "queries": {"type": "array", "items": {"type": "string"}},
+                "sources": {"type": "array", "items": {**obj, "properties": {
+                    "title": {"type": "string"}, "url": {"type": "string"},
+                }}},
+                "suggestions_html": _nullable("string"),
+            }}},
             "inputs": {"type": "array", "items": {**obj, "properties": {
                 "source": {"type": "string"}, "image_id": _nullable("string"),
                 "imported": {"type": "boolean"},
@@ -339,6 +418,34 @@ def _preview_blocks(services: AppServices, metas: list[dict[str, Any]], preview:
     return blocks
 
 
+def _search_entries(result: EngineResult) -> list[dict[str, Any]]:
+    """What Google requires to be shown next to images made with Google Image Search."""
+    entries = []
+    for response_index, search in sorted(result.search.items()):
+        ids = [m.get("image_id") for m in result.metadata
+               if m.get("response_index") == response_index]
+        if ids:
+            entries.append({
+                "image_ids": ids, "queries": list(search.queries),
+                "sources": [{"title": title, "url": url} for title, url in search.sources],
+                "suggestions_html": search.suggestions_html,
+            })
+    return entries
+
+
+def _search_lines(entries: list[dict[str, Any]]) -> list[str]:
+    lines = []
+    for entry in entries:
+        names = ", ".join(i or "(no handle)" for i in entry["image_ids"])
+        lines.append(f"Google Image Search was used for {names}. Show the user these source links"
+                     + (" and the search suggestions (search[].suggestions_html)."
+                        if entry["suggestions_html"] else "."))
+        lines.extend(f"Source: {s['title']} {s['url']}" for s in entry["sources"])
+        if entry["queries"]:
+            lines.append(f"Search queries: {'; '.join(entry['queries'])}")
+    return lines
+
+
 def build_result(
     services: AppServices,
     result: EngineResult,
@@ -352,11 +459,13 @@ def build_result(
     local: bool,
     cost: dict[str, Any] | None = None,
     resource_links: bool = True,
+    price_resolution: str | None = None,
 ) -> ToolResult:
     """Blocking (reads files): run it in a thread. ``cost`` comes from the spend gate.
 
     ``resource_links`` false (see ``client_reads_resource_links``) leaves the link blocks
-    out and writes each image's URI on its line of the text summary.
+    out and writes each image's URI on its line of the text summary. ``price_resolution``
+    prices the images when there is no ``cost``.
     """
     metas = result.metadata
     warnings = list(result.warnings)
@@ -384,9 +493,16 @@ def build_result(
     for src in inputs:
         if src.imported:
             lines.append(f"Imported {src.source} as {src.image_id}.")
+    searches = _search_entries(result)
+    lines.extend(_search_lines(searches))
     lines.extend(f"Warning: {w}" for w in warnings)
 
     content: list[Any] = [TextContent(type="text", text="\n".join(lines))]
+    if not resource_links:
+        # structuredContent entered MCP in the same version as resource_link: without it
+        # these clients would never get the suggestions the user has to see.
+        content.extend(TextContent(type="text", text=s["suggestions_html"])
+                       for s in searches if s["suggestions_html"])
     for obj in images:
         if resource_links and obj.get("uri"):
             content.append(ResourceLink(type="resource_link", uri=obj["uri"],
@@ -399,10 +515,11 @@ def build_result(
         "model": {"tier": result.tier, "model_id": result.model_id,
                   "requested_tier": requested_tier, "fallback_from": result.fallback_from},
         "request": {**request, "n_returned": len(images)},
-        "cost": cost or {"estimated_usd": estimate_cost(spec, request.get("resolution"),
-                                                        len(images)),
+        "cost": cost or {"estimated_usd": estimate_cost(spec, price_resolution, len(images)),
                          "confirmed": False, "budget_remaining_usd": None},
         "inputs": [src.as_dict() for src in inputs],
         "warnings": warnings,
     }
+    if request.get("image_search"):
+        structured["search"] = searches
     return ToolResult(content=content, structured_content=structured)

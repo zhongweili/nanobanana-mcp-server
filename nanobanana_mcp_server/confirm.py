@@ -254,12 +254,15 @@ class SpendGate:
 
 def _quote(tool: str, spec: TierSpec, resolution: str | None, n: int, estimated: float,
            reason: str, check: SpendCheck | None,
-           shown: LimitStatus | None = None) -> Quote:
+           shown: LimitStatus | None = None, *, size: str | None = None,
+           note: str | None = None) -> Quote:
     verb = "Generate" if tool == "generate_image" else "Edit into"
     noun = "image" if n == 1 else "images"
-    res = (resolution or "1k").upper()
+    res = size or (resolution or "1k").upper()
     message = (f"{verb} {n} {res} {noun} with {spec.display_name}: estimated cost about "
                f"${estimated:.2f}.")
+    if note:
+        message += f" {note}"
     # ``shown``: the daily cap whose 80 % mark this call crosses, when that is the
     # reason to ask; otherwise the tightest daily cap.
     today = shown if shown is not None else (check.today() if check is not None else None)
@@ -281,8 +284,14 @@ async def open_spend_gate(
     resolution: str | None,
     n: int,
     approved_cost_usd: float | None,
+    size: str | None = None,
+    note: str | None = None,
 ) -> SpendGate | InputRequiredResult:
     """Check caps, confirm if needed, reserve. Nothing here calls Gemini.
+
+    ``resolution`` picks the price. ``size`` is what the user sees instead of it when
+    the call sets its own pixel size; ``note`` is added to the confirmation (charges
+    the estimate leaves out).
 
     Returns the gate (settle or refund it after the call) or the MRTR
     ``InputRequiredResult`` to hand back. Raises ``budget_exceeded``,
@@ -344,7 +353,8 @@ async def open_spend_gate(
         if answered or not approved:
             quote = _quote(tool, spec, resolution, n, estimated,
                            reason or "confirmation_response", check,
-                           shown=crossing if reason == "daily_limit_80_percent" else None)
+                           shown=crossing if reason == "daily_limit_80_percent" else None,
+                           size=size, note=note)
             asked = await confirm_spend(ctx, quote)
             if asked is not None:
                 return asked

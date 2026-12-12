@@ -74,8 +74,9 @@ async def test_schema_has_the_design_parameters_and_enums(tmp_path: Path) -> Non
     tool = await schema_of(server)
     props = tool.input_schema["properties"]
     assert list(props) == ["prompt", "n", "model_tier", "resolution", "aspect_ratio",
-                           "reference_images", "negative_prompt", "thinking_level",
-                           "enable_grounding", "preview", "approved_cost_usd", "output_path"]
+                           "custom_size", "background", "reference_images", "negative_prompt",
+                           "thinking_level", "enable_grounding", "enable_image_search", "preview",
+                           "approved_cost_usd", "output_path"]
     assert tool.input_schema["required"] == ["prompt"]
     assert props["model_tier"]["enum"] == ["nb2", "nb3", "pro", "flash", "auto"]
     assert props["model_tier"]["x-mcp-header"] == "Model"
@@ -84,7 +85,11 @@ async def test_schema_has_the_design_parameters_and_enums(tmp_path: Path) -> Non
     assert props["enable_grounding"]["default"] is False
     assert props["preview"]["enum"] == ["thumbnail", "full", "none"]
     assert props["preview"]["default"] == "thumbnail"
-    assert props["reference_images"]["maxItems"] == 3
+    assert props["reference_images"]["maxItems"] == 14  # nb3; the other tiers take 3
+    assert props["custom_size"]["default"] is None
+    assert props["background"]["enum"] == ["auto", "transparent", "opaque"]
+    assert props["background"]["default"] == "auto"
+    assert props["enable_image_search"]["default"] is False
     assert props["thinking_level"]["anyOf"][0]["enum"] == ["low", "high"]
     assert "8:1" in props["aspect_ratio"]["anyOf"][0]["enum"]
     assert tool.output_schema == output_schema(local=True)
@@ -434,9 +439,19 @@ async def test_bad_reference_is_an_error_before_any_call(
     assert models_of(services, ModelTier.NB2).calls == []
 
 
-async def test_more_than_three_references_is_a_schema_error(tmp_path: Path) -> None:
+async def test_more_than_three_references_need_a_tier_that_takes_them(tmp_path: Path) -> None:
+    server, services = tool_app(tmp_path)
+    err = error_of(await call(server, {"prompt": "x", "reference_images": ["img_a"] * 4}))
+    assert err["code"] == "unsupported_combination"
+    assert err["details"] == {"tier": "nb2", "parameter": "reference_images", "value": 4,
+                              "limit": 3, "supported_tiers": ["nb3"]}
+    assert models_of(services, ModelTier.NB2).calls == []
+
+
+async def test_more_references_than_any_tier_takes_is_a_schema_error(tmp_path: Path) -> None:
     server, _ = tool_app(tmp_path)
-    result = await call(server, {"prompt": "x", "reference_images": ["img_a"] * 4})
+    result = await call(server, {"prompt": "x", "model_tier": "nb3",
+                                 "reference_images": ["img_a"] * 15})
     assert result.is_error and "error" not in result.content[0].text[:10]
 
 

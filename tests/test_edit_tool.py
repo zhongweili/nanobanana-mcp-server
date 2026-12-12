@@ -69,10 +69,10 @@ async def test_schema(tmp_path: Path) -> None:
         tool = next(t for t in await client.list_tools() if t.name == "edit_image")
     props = tool.input_schema["properties"]
     assert list(props) == ["image", "instruction", "reference_images", "n", "model_tier",
-                           "resolution", "aspect_ratio", "thinking_level", "preview",
-                           "approved_cost_usd", "output_path"]
+                           "resolution", "aspect_ratio", "custom_size", "background",
+                           "thinking_level", "preview", "approved_cost_usd", "output_path"]
     assert tool.input_schema["required"] == ["image", "instruction"]
-    assert props["reference_images"]["maxItems"] == 2
+    assert props["reference_images"]["maxItems"] == 13  # nb3: 14 with the edited image
     assert props["resolution"]["default"] is None
     assert props["model_tier"]["x-mcp-header"] == "Model"
     assert tool.output_schema == output_schema(local=True)
@@ -189,11 +189,15 @@ async def test_expired_handle_is_image_expired(tmp_path: Path, monkeypatch) -> N
         s.close()
 
 
-async def test_more_than_two_references_is_a_schema_error(tmp_path: Path, store, held) -> None:
+async def test_more_than_two_references_need_a_tier_that_takes_them(
+    tmp_path: Path, store, held
+) -> None:
     server, services = app(tmp_path, store)
-    result = await call(server, {"image": held, "instruction": "x",
-                                 "reference_images": [held, held, held]})
-    assert result.is_error
+    err = error_of(await call(server, {"image": held, "instruction": "x",
+                                       "reference_images": [held, held, held]}))
+    assert err["code"] == "unsupported_combination"
+    assert err["details"] == {"tier": "nb2", "parameter": "reference_images", "value": 3,
+                              "limit": 2, "supported_tiers": ["nb3"]}
     untouched(services, ModelTier.NB2)
 
 

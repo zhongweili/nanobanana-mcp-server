@@ -54,14 +54,22 @@ TIER_MODEL_ENV: Final = {
 }
 FAMILIES: Final = ("nb2", "nb3", "pro", "flash")
 RESOLUTIONS: Final = ("1k", "2k", "4k", "8k")
-SUPPORT_KEYS: Final = ("thinking", "grounding", "extreme_aspect")
+SUPPORT_KEYS: Final = (
+    "thinking", "grounding", "extreme_aspect", "background", "custom_size", "image_search",
+)
+# Input images per request for a tier that does not set ``max_reference_images``.
+DEFAULT_MAX_REFERENCE_IMAGES: Final = 3
+MAX_REFERENCE_IMAGES: Final = 14  # what Google recommends at most, for any image model
 UNAVAILABLE_TTL: Final = timedelta(hours=1)
 PROBE_TIMEOUT_SECONDS: Final = 30.0
 DISCOVERED_META_KEY: Final = "models.discovered"
 
 _TIER_NAME_RE: Final = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 _TIER_KEYS: Final = frozenset(
-    {"display_name", "family", "candidates", "max_resolution", "supports", "timeout_s", "price_usd"}
+    {
+        "display_name", "family", "candidates", "max_resolution", "max_reference_images",
+        "supports", "timeout_s", "price_usd",
+    }
 )
 _TOP_KEYS: Final = frozenset({"default_tier", "tiers"})
 # Gemini image model names: an "image" or "nano-banana" segment
@@ -89,6 +97,8 @@ class TierSpec:
     timeout_s: float
     price_usd: Mapping[str, float]
     pinned_by: str | None = None
+    # Input images one request may carry; ``edit_image`` counts the edited image too.
+    max_reference_images: int = DEFAULT_MAX_REFERENCE_IMAGES
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +106,7 @@ class TierSpec:
             "display_name": self.display_name,
             "family": self.family,
             "max_resolution": self.max_resolution,
+            "max_reference_images": self.max_reference_images,
             "supports": dict(self.supports),
             "timeout_s": self.timeout_s,
             "price_usd": dict(self.price_usd),
@@ -113,6 +124,10 @@ class ModelRegistry:
 
     def tier_names(self) -> list[str]:
         return list(self.tiers)
+
+    def reference_limits(self) -> dict[str, int]:
+        """Tier name -> input images per request, for the tool schemas."""
+        return {name: spec.max_reference_images for name, spec in self.tiers.items()}
 
     def resolve_tier(self, requested: str | None) -> str:
         """``auto`` or nothing -> the default tier; a known tier -> itself."""
@@ -180,6 +195,13 @@ def _spec(name: str, raw: Mapping[str, Any], sources: str) -> TierSpec:
     max_res = raw.get("max_resolution", "1k")
     if max_res not in RESOLUTIONS:
         raise ModelRegistryError(f"{where}: max_resolution must be one of {list(RESOLUTIONS)}")
+    max_refs = raw.get("max_reference_images", DEFAULT_MAX_REFERENCE_IMAGES)
+    if isinstance(max_refs, bool) or not isinstance(max_refs, int) \
+            or not 1 <= max_refs <= MAX_REFERENCE_IMAGES:
+        raise ModelRegistryError(
+            f"{where}: max_reference_images must be a whole number from 1 to "
+            f"{MAX_REFERENCE_IMAGES}"
+        )
     supports = raw.get("supports", {})
     if not isinstance(supports, dict) or not all(
         k in SUPPORT_KEYS and isinstance(v, bool) for k, v in supports.items()
@@ -217,6 +239,7 @@ def _spec(name: str, raw: Mapping[str, Any], sources: str) -> TierSpec:
         supports={k: bool(supports.get(k, False)) for k in SUPPORT_KEYS},
         timeout_s=float(timeout),
         price_usd={k: float(prices[k]) for k in RESOLUTIONS if k in prices},
+        max_reference_images=max_refs,
     )
 
 

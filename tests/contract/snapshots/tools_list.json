@@ -117,7 +117,7 @@
         "readOnlyHint": false,
         "title": "Edit an image"
       },
-      "description": "Change an existing image by instruction and return new image(s); the original is never modified. The image to edit is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id. Up to 2 extra reference images (style, objects to add) are accepted the same way. Every result image gets an image_id handle that later calls accept as a source; handles stay valid until the image is deleted or the retention period set by NANOBANANA_RETENTION_DAYS ends (no expiry by default).",
+      "description": "Change an existing image by instruction and return new image(s); the original is never modified. The image to edit is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id. Extra reference images (style, objects to add) are accepted the same way, up to 2 (nb2, pro, flash) or 13 (nb3). Every result image gets an image_id handle that later calls accept as a source; handles stay valid until the image is deleted or the retention period set by NANOBANANA_RETENTION_DAYS ends (no expiry by default).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -162,6 +162,28 @@
             "default": null,
             "description": "Aspect ratio; empty keeps the model's choice. 4:1, 1:4, 8:1 and 1:8 need a tier that supports extreme ratios (nb2, nb3)."
           },
+          "background": {
+            "default": "auto",
+            "description": "'transparent' returns a PNG with an alpha channel, 'opaque' forces a solid background; 'auto' (the default) leaves it to the model. nb3 only. With 'transparent', describe the subject and no backdrop (no 'white background', no checkerboard).",
+            "enum": [
+              "auto",
+              "transparent",
+              "opaque"
+            ],
+            "type": "string"
+          },
+          "custom_size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Exact output size in pixels, 'WIDTHxHEIGHT' such as '1920x1080'. nb3 only. Aspect ratio 1:8 to 8:1, area between 512x512 and 2048x2048. It replaces resolution and aspect_ratio: leave both out (aspect_ratio or a resolution other than '1k' next to it is an error). Priced as 1K up to 1024x1024 pixels of area, as 2K above."
+          },
           "image": {
             "description": "The image to edit: an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
             "minLength": 1,
@@ -175,7 +197,7 @@
           },
           "model_tier": {
             "default": "auto",
-            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
+            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding, background, custom_size, image search, number of reference images); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
             "enum": [
               "nb2",
               "nb3",
@@ -217,11 +239,11 @@
           },
           "reference_images": {
             "default": [],
-            "description": "Extra reference images (0-2). Each is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
+            "description": "Extra reference images: up to 2 (nb2, pro, flash) or 13 (nb3). Each is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
             "items": {
               "type": "string"
             },
-            "maxItems": 2,
+            "maxItems": 13,
             "type": "array"
           },
           "resolution": {
@@ -284,6 +306,9 @@
                   "number",
                   "null"
                 ]
+              },
+              "note": {
+                "type": "string"
               }
             },
             "type": "object"
@@ -442,7 +467,16 @@
                   "null"
                 ]
               },
+              "background": {
+                "type": "string"
+              },
+              "custom_size": {
+                "type": "string"
+              },
               "grounding": {
+                "type": "boolean"
+              },
+              "image_search": {
                 "type": "boolean"
               },
               "n_requested": {
@@ -465,6 +499,49 @@
               }
             },
             "type": "object"
+          },
+          "search": {
+            "items": {
+              "properties": {
+                "image_ids": {
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "type": "array"
+                },
+                "queries": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "sources": {
+                  "items": {
+                    "properties": {
+                      "title": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "suggestions_html": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
           },
           "warnings": {
             "items": {
@@ -498,7 +575,7 @@
         "readOnlyHint": false,
         "title": "Generate images"
       },
-      "description": "Generate new images from a text prompt, optionally guided by up to 3 reference images. Each reference is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id. Use edit_image to change an existing image. Every result image gets an image_id handle that later calls accept as a source; handles stay valid until the image is deleted or the retention period set by NANOBANANA_RETENTION_DAYS ends (no expiry by default).",
+      "description": "Generate new images from a text prompt, optionally guided by reference images: up to 3 (nb2, pro, flash) or 14 (nb3). Each reference is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id. Use edit_image to change an existing image. Every result image gets an image_id handle that later calls accept as a source; handles stay valid until the image is deleted or the retention period set by NANOBANANA_RETENTION_DAYS ends (no expiry by default).",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {
@@ -543,14 +620,41 @@
             "default": null,
             "description": "Aspect ratio. 4:1, 1:4, 8:1 and 1:8 need a tier that supports extreme ratios (nb2, nb3)."
           },
+          "background": {
+            "default": "auto",
+            "description": "'transparent' returns a PNG with an alpha channel, 'opaque' forces a solid background; 'auto' (the default) leaves it to the model. nb3 only. With 'transparent', describe the subject and no backdrop (no 'white background', no checkerboard).",
+            "enum": [
+              "auto",
+              "transparent",
+              "opaque"
+            ],
+            "type": "string"
+          },
+          "custom_size": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Exact output size in pixels, 'WIDTHxHEIGHT' such as '1920x1080'. nb3 only. Aspect ratio 1:8 to 8:1, area between 512x512 and 2048x2048. It replaces resolution and aspect_ratio: leave both out (aspect_ratio or a resolution other than '1k' next to it is an error). Priced as 1K up to 1024x1024 pixels of area, as 2K above."
+          },
           "enable_grounding": {
             "default": false,
             "description": "Use Google Search grounding for factual accuracy (tiers with grounding: nb2, nb3, pro). Off by default.",
             "type": "boolean"
           },
+          "enable_image_search": {
+            "default": false,
+            "description": "Let the model find web images with Google Image Search and use them as visual context (nb2, nb3; not for people). Works alone or with enable_grounding. Google bills each search query on top of the image price; cost estimates and limits do not include it. When it was used, show the user the source links and search suggestions in the result. Off by default.",
+            "type": "boolean"
+          },
           "model_tier": {
             "default": "auto",
-            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
+            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding, background, custom_size, image search, number of reference images); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
             "enum": [
               "nb2",
               "nb3",
@@ -611,11 +715,11 @@
           },
           "reference_images": {
             "default": [],
-            "description": "Reference images (0-3). Each is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
+            "description": "Reference images: up to 3 (nb2, pro, flash) or 14 (nb3). Each is an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id.",
             "items": {
               "type": "string"
             },
-            "maxItems": 3,
+            "maxItems": 14,
             "type": "array"
           },
           "resolution": {
@@ -670,6 +774,9 @@
                   "number",
                   "null"
                 ]
+              },
+              "note": {
+                "type": "string"
               }
             },
             "type": "object"
@@ -828,7 +935,16 @@
                   "null"
                 ]
               },
+              "background": {
+                "type": "string"
+              },
+              "custom_size": {
+                "type": "string"
+              },
               "grounding": {
+                "type": "boolean"
+              },
+              "image_search": {
                 "type": "boolean"
               },
               "n_requested": {
@@ -851,6 +967,49 @@
               }
             },
             "type": "object"
+          },
+          "search": {
+            "items": {
+              "properties": {
+                "image_ids": {
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "type": "array"
+                },
+                "queries": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "sources": {
+                  "items": {
+                    "properties": {
+                      "title": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "suggestions_html": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
           },
           "warnings": {
             "items": {

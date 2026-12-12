@@ -52,7 +52,7 @@ size, position and lighting, since the model has to blend two photos.
 generate_image(prompt="A product banner: the sneaker from the first image standing on the rock from the second image, against the sky of the third image. Photorealistic, low angle, dramatic light.", reference_images=["img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", "img_2B8D4F6H8J0K2M4N6P8Q0R2S4T", "img_4D6F8H0J2K4M6N8P0Q2R4S6T8V"], aspect_ratio="21:9", model_tier="pro")
 ```
 
-Up to 3 references. Several references with a demanding layout is where `pro`
+Up to 3 references, or 14 with `nb3`. Several references with a demanding layout is where `pro`
 pays off; tell the user it costs more.
 
 ## Style transfer from the user's own file
@@ -86,7 +86,22 @@ For a recognisable real place, product or event, turn on search grounding:
 generate_image(prompt="An isometric illustration of the current skyline of Singapore's Marina Bay at night", enable_grounding=true)
 ```
 
-Grounding works on `nb2` and `pro` and may add latency and cost on Google's side.
+Grounding works on `nb2`, `nb3` and `pro` and may add latency and cost on Google's side.
+
+When the model must see what something looks like, let it search images (`nb2`, `nb3`):
+
+```
+generate_image(prompt="A detailed field-guide painting of a resplendent quetzal on a mossy branch", enable_image_search=true)
+```
+
+Show the user every link in `sources` and the `suggestions_html` of each `search`
+entry next to the image: Google requires it.
+
+## An asset with an exact size
+
+```
+generate_image(prompt="Website header: rolling tea fields at dawn, soft mist, empty sky on the right for a headline", model_tier="nb3", custom_size="1920x1080")
+```
 
 ## A matching set of assets
 

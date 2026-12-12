@@ -24,6 +24,7 @@ from nanobanana_mcp_server.core.exceptions import (
 from nanobanana_mcp_server.core.server import NanoBananaMCP
 from nanobanana_mcp_server.models import (
     PACKAGED_MODELS_FILE,
+    SUPPORT_KEYS,
     ModelRegistryError,
     ModelStatusBook,
     load_registry,
@@ -94,7 +95,11 @@ def test_packaged_registry_has_the_four_tiers_and_checked_prices() -> None:
     assert nb3.candidates == ("gemini-nano-banana-3",)
     assert (nb3.family, nb3.max_resolution) == ("nb3", "8k")
     assert dict(nb3.price_usd) == {"1k": 0.0336, "2k": 0.0504, "4k": 0.113, "8k": 0.3402}
-    assert dict(nb3.supports) == {"thinking": True, "grounding": True, "extreme_aspect": True}
+    assert dict(nb3.supports) == dict.fromkeys(SUPPORT_KEYS, True)
+    assert dict(reg.tiers["nb2"].supports) == {
+        "thinking": True, "grounding": True, "extreme_aspect": True,
+        "background": False, "custom_size": False, "image_search": True}
+    assert reg.reference_limits() == {"nb2": 3, "nb3": 14, "pro": 3, "flash": 3}
     assert reg.tiers["nb2"].supports["thinking"] and not reg.tiers["pro"].supports["thinking"]
     assert all(spec.pinned_by is None for spec in reg.tiers.values())
     assert reg.sources == (str(PACKAGED_MODELS_FILE),)
@@ -146,8 +151,9 @@ price_usd = { "1k" = 0.05 }
     assert reg.tier_names() == ["nb2", "nb3", "pro", "flash", "nb4"]
     assert reg.default_tier == "nb4"
     assert reg.tiers["nb4"].family == "nb2"
-    assert reg.tiers["nb4"].supports == {"thinking": True, "grounding": False,
-                                        "extreme_aspect": False}
+    # written before the Nano Banana 3 keys existed: they are off, references stay at 3
+    assert reg.tiers["nb4"].supports == {**dict.fromkeys(SUPPORT_KEYS, False), "thinking": True}
+    assert reg.tiers["nb4"].max_reference_images == 3
 
     server = FastMCP("t")
     register_generate_image_tool(server, reg.tier_names())
@@ -173,6 +179,9 @@ def test_nanobanana_model_sets_the_default_tier(tmp_path: Path) -> None:
         ('[tiers.nb2]\nprice_usd = { "4k" = -1 }', "price_usd"),
         ("[tiers.nb2]\nsupports = { flying = true }", "supports"),
         ("[tiers.nb2]\ntimeout_s = 0", "timeout_s"),
+        ("[tiers.nb2]\nmax_reference_images = 0", "max_reference_images"),
+        ("[tiers.nb2]\nmax_reference_images = 15", "max_reference_images"),
+        ("[tiers.nb2]\nmax_reference_images = true", "max_reference_images"),
         ('[tiers.auto]\ncandidates = ["x"]', "not 'auto'"),
         ('default_tier = "missing"', "default_tier 'missing' is not a defined tier"),
         ('colour = "blue"', "unknown top-level key"),

@@ -15,8 +15,8 @@ mcp-name: io.github.zhongweili/nanobanana-mcp-server
 
 | Tool | Purpose |
 |---|---|
-| `generate_image` | Text to image, optionally guided by up to 3 reference images |
-| `edit_image` | Change one image by instruction (plus up to 2 references); always produces a new image |
+| `generate_image` | Text to image, optionally guided by reference images (up to 3; 14 on `nb3`) |
+| `edit_image` | Change one image by instruction, optionally with reference images (up to 2; 13 on `nb3`); always produces a new image |
 | `list_images` | Page through stored images, newest first, with total count and bytes |
 | `delete_images` | Delete stored images by handle or age; dry run by default |
 | `list_models` | Model tiers, the model ID each will use, capabilities, availability and price per image |
@@ -143,9 +143,16 @@ delete_images(older_than_days=30)                 # dry run: reports what would 
 delete_images(older_than_days=30, dry_run=false)  # deletes
 ```
 
-`generate_image` parameters: `prompt` (required, up to 8192 characters), `n` (1–4), `model_tier` (`auto` | `nb2` | `nb3` | `pro` | `flash`), `resolution` (`1k` | `2k` | `4k` | `8k`, default `1k`; `8k` on `nb3` only), `aspect_ratio` (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, `21:9`, and on `nb2` and `nb3` also `4:1`, `1:4`, `8:1`, `1:8`), `reference_images` (0–3), `negative_prompt`, `thinking_level` (`low` | `high`, `nb2` and `nb3`), `enable_grounding` (Google Search grounding, default off), `preview` (`thumbnail` | `full` | `none`), `approved_cost_usd`, and on a local server `output_path`.
+`generate_image` parameters: `prompt` (required, up to 8192 characters), `n` (1–4), `model_tier` (`auto` | `nb2` | `nb3` | `pro` | `flash`), `resolution` (`1k` | `2k` | `4k` | `8k`, default `1k`; `8k` on `nb3` only), `aspect_ratio` (`1:1`, `2:3`, `3:2`, `3:4`, `4:3`, `4:5`, `5:4`, `9:16`, `16:9`, `21:9`, and on `nb2` and `nb3` also `4:1`, `1:4`, `8:1`, `1:8`), `custom_size` (exact pixels such as `1920x1080`, `nb3` only), `background` (`auto` | `transparent` | `opaque`, default `auto`; `nb3` only), `reference_images` (0–3, on `nb3` 0–14), `negative_prompt`, `thinking_level` (`low` | `high`, `nb2` and `nb3`), `enable_grounding` (Google Search grounding, default off), `enable_image_search` (Google Image Search, `nb2` and `nb3`, default off), `preview` (`thumbnail` | `full` | `none`), `approved_cost_usd`, and on a local server `output_path`.
 
-`edit_image` takes `image` and `instruction` (required), `reference_images` (0–2), and the same `n`, `model_tier`, `resolution` (empty: follow the source), `aspect_ratio`, `thinking_level`, `preview`, `approved_cost_usd` and `output_path`.
+`edit_image` takes `image` and `instruction` (required), `reference_images` (0–2, on `nb3` 0–13: the edited image counts towards the limit), and the same `n`, `model_tier`, `resolution` (empty: follow the source), `aspect_ratio`, `custom_size`, `background`, `thinking_level`, `preview`, `approved_cost_usd` and `output_path`.
+
+**Nano Banana 3 options.** These follow Google's documentation as read on 2026-12-12; they have not been verified against the live API yet.
+
+- `background="transparent"` asks for a PNG with an alpha channel, `opaque` for a solid background; with `auto` nothing is sent and the model decides. The image is stored as Gemini returned it; thumbnails, which are JPEG, show transparent areas as white.
+- `custom_size="1920x1080"` sets the exact size in pixels. The aspect ratio must be between 1:8 and 8:1 and the area between 512×512 and 2048×2048; the server checks this before calling Gemini. It replaces `resolution` and `aspect_ratio`: giving `aspect_ratio` too, or a `resolution` other than `1k` (the default of `generate_image`, which the server cannot tell from an omitted value), is `invalid_argument`. The cost is estimated at the 1K price up to 1024×1024 pixels of area and at the 2K price above.
+- Up to 14 images per request on `nb3`, 3 on the other tiers; more is `unsupported_combination`. Google also limits a request with inline images to 20 MB in total, which the server does not check: use smaller files when you send many.
+- `enable_image_search=true` (also on `nb2`) lets the model find web images with Google Image Search and use them as visual context. It cannot be used to search for people. It works alone or together with `enable_grounding`, which stays web search only. When the model searched, the result has a `search` list with the queries, the source pages and Google's search suggestions (HTML). **Google's terms require showing the source links and the suggestions together with the image**; the server returns them once and does not store them. Google bills the searches separately (see [Spend guard](#spend-guard)).
 
 **Sources** (`image`, `reference_images`): an `image_id`; on a local server an absolute or `~` path inside the allowed directories (`NANOBANANA_ALLOWED_DIRS`; by default your home directory, the server's working directory, the temp directory and `IMAGE_OUTPUT_DIR`; dot-directories directly under home are excluded; relative paths and `..` are rejected); an `https://` URL only with `NANOBANANA_ALLOW_HTTPS_SOURCES=true` (no redirects, no private or loopback addresses). Sources must be PNG, JPEG, WebP or GIF, at most 20 MB and 50 megapixels.
 
@@ -174,17 +181,17 @@ Everything lives under `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`):
 
 ## Models and prices
 
-| Tier | Model | Max resolution | Thinking | Grounding | Extreme ratios | USD per image (1K / 2K / 4K / 8K) |
-|---|---|---|:-:|:-:|:-:|---|
-| `nb2` (default) | Gemini 3.1 Flash Image | 4K | yes | yes | yes | 0.067 / 0.101 / 0.151 |
-| `nb3` | Nano Banana 3 (`gemini-nano-banana-3`) | 8K | yes | yes | yes | 0.0336 / 0.0504 / 0.113 / 0.3402 |
-| `pro` | Gemini 3 Pro Image | 4K | no | yes | no | 0.134 / 0.134 / 0.24 |
-| `flash` | Gemini 2.5 Flash Image | 1K | no | no | no | 0.039 |
+| Tier | Model | Max resolution | Thinking | Grounding | Image search | Extreme ratios | `custom_size`, `background` | Max input images | USD per image (1K / 2K / 4K / 8K) |
+|---|---|---|:-:|:-:|:-:|:-:|:-:|:-:|---|
+| `nb2` (default) | Gemini 3.1 Flash Image | 4K | yes | yes | yes | yes | no | 3 | 0.067 / 0.101 / 0.151 |
+| `nb3` | Nano Banana 3 (`gemini-nano-banana-3`) | 8K | yes | yes | yes | yes | yes | 14 | 0.0336 / 0.0504 / 0.113 / 0.3402 |
+| `pro` | Gemini 3 Pro Image | 4K | no | yes | no | no | no | 3 | 0.134 / 0.134 / 0.24 |
+| `flash` | Gemini 2.5 Flash Image | 1K | no | no | no | no | no | 3 | 0.039 |
 
 - `model_tier="auto"` means the default tier (`nb2`, or `NANOBANANA_MODEL`). It **never** switches to Pro by itself; the keyword-based upgrade of 0.4.x is gone.
 - `nb3` is opt-in: ask for `model_tier="nb3"` or set `NANOBANANA_MODEL=nb3`. It is the only tier with `8k` (about 67 megapixels; such a PNG can be tens of megabytes, so `preview="full"` falls back to thumbnails and an 8K image may be too large to send back as an edit source). Its thinking levels are Google's MINIMAL, MEDIUM and HIGH: `thinking_level="low"` is sent as MINIMAL, `high` as HIGH, and leaving it empty uses the model's default (MEDIUM). Google lists no free tier for it. On Vertex AI it is served only on the `global` endpoint, so the server always uses `global` for this tier, whatever `GCP_REGION` says. Transparent PNGs it returns are stored as they are, alpha included.
 - Each tier has a chain of candidate model IDs (bundled `models.toml`, checked against Google's model and pricing pages on 2026-12-01; `nb3` on 2026-12-08). If Gemini answers "model not found", the server marks that ID unavailable for an hour and falls back to the next candidate, and the result says so in `model.fallback_from` and `warnings`. No network call happens at startup.
-- Override per tier with `NANOBANANA_NB2_MODEL`, `NANOBANANA_NB3_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` (a single ID, no fallback), or merge your own TOML with `NANOBANANA_MODELS_FILE` (same layout; may add tiers, change candidates and prices).
+- Override per tier with `NANOBANANA_NB2_MODEL`, `NANOBANANA_NB3_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` (a single ID, no fallback), or merge your own TOML with `NANOBANANA_MODELS_FILE` (same layout; may add tiers, change candidates, prices, `supports` and `max_reference_images`). Capabilities a new tier does not list are off, and its `max_reference_images` is 3.
 - `list_models` shows the live state; `list_models(refresh=true)` probes Gemini with free metadata calls and lists image models no tier uses yet (`discovered_unmapped`).
 
 Prices are estimates for the Gemini Developer API paid tier. They drive the spend guard, not Google's bill: set a budget alert in Google Cloud as well.
@@ -215,11 +222,13 @@ Days and months follow `NANOBANANA_BUDGET_TZ` (an IANA name such as `Asia/Shangh
 
 Nothing is sent to Gemini before the answer. A declined confirmation is `spend_declined`. A hard limit is `budget_exceeded` and no argument, `approved_cost_usd` included, lifts it. `approved_cost_usd` is filled in by the model, so it is a convenience, not a security boundary; the hard limits are.
 
+**Search is not in the estimate.** With `enable_grounding` or `enable_image_search` Google also bills the search queries the model decides to make ($14 per 1,000 queries after 5,000 free per month, shared by the Gemini 3 and later models; pricing page read on 2026-12-12). The number of queries is unknown beforehand, so neither the estimate nor the limits include it. With `enable_image_search`, the confirmation text and `cost.note` say so.
+
 Each result's `cost` block reports `estimated_usd` (what was booked), `confirmed`, and `budget_remaining_usd` (what is left of the tightest daily limit).
 
 ## Long calls: MCP Tasks and progress
 
-Calls predicted to be slow (`n` > 1, `2k`, `4k` or `8k`, the `pro` tier, or `thinking_level="high"`) can run as [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) so a dropped connection does not lose (or re-bill) a generation. This needs the optional extra:
+Calls predicted to be slow (`n` > 1, `2k`, `4k` or `8k`, a `custom_size` above 1024×1024 pixels of area, the `pro` tier, or `thinking_level="high"`) can run as [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) so a dropped connection does not lose (or re-bill) a generation. This needs the optional extra:
 
 ```bash
 uvx --from 'nanobanana-mcp-server[tasks]@latest' nanobanana-mcp-server

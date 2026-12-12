@@ -9,7 +9,7 @@ when all three hold:
    returned to a client that did not ask, nor on a handshake-era connection);
 2. ``NANOBANANA_TASKS`` is ``auto`` (the default) and the extra is installed;
 3. the call is predicted to be slow (``is_slow_call``): ``n > 1``, a 2K, 4K or 8K
-   resolution, the Pro tier (also when ``auto`` resolves to it), or
+   resolution (or a ``custom_size`` billed as 2K), the Pro tier (also when ``auto`` resolves to it), or
    ``thinking_level`` ``high``.
 
 A task can only ask for the spend confirmation through ``input_required``,
@@ -46,6 +46,8 @@ from fastmcp.server.middleware import Middleware
 from fastmcp.utilities.tasks import TaskConfig
 
 from .confirm import client_can_elicit, is_modern
+from .core.exceptions import ToolCallError
+from .sizes import parse_custom_size
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping, Sequence
@@ -88,6 +90,13 @@ def is_slow_call(arguments: Mapping[str, Any], registry: ModelRegistry | None = 
     resolution = arguments.get("resolution")
     if isinstance(resolution, str) and resolution.strip().lower() in SLOW_RESOLUTIONS:
         return True
+    custom_size = arguments.get("custom_size")
+    if isinstance(custom_size, str):
+        try:
+            if parse_custom_size(custom_size).billed_as in SLOW_RESOLUTIONS:
+                return True
+        except ToolCallError:  # rejected inline, quickly
+            return False
     level = arguments.get("thinking_level")
     if isinstance(level, str) and level.strip().lower() == "high":
         return True

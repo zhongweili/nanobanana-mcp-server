@@ -7,7 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Nano Banana 3 image options** (tier `nb3`; built from Google's documentation and not verified against the live API yet). Defaults send nothing new, and a tier without a capability answers `unsupported_combination`.
+  - `background` (`auto`, `transparent`, `opaque`) on `generate_image` and `edit_image`.
+  - `custom_size` (`"1920x1080"`) on both tools, instead of `resolution` and `aspect_ratio`; checked locally and estimated at the 1K or 2K price by area.
+  - Up to 14 reference images on `nb3` (13 next to the image being edited). The other tiers keep 3 (2); more than that is now `unsupported_combination` instead of a schema error.
+- **`enable_image_search`** on `generate_image` (`nb2`, `nb3`): Google Image Search as visual context. The result's `search` list holds the sources and search suggestions that Google requires you to show; they are not stored. Search queries are billed by Google on top of the estimate, which the confirmation and `cost.note` say. `enable_grounding` is unchanged.
+- **Model registry**: `max_reference_images` per tier and the `supports` keys `background`, `custom_size` and `image_search`, shown by `list_models`. Existing `NANOBANANA_MODELS_FILE` files load as before.
+
 ### Fixed
+- **`nb3` requests never carry `temperature`, `top_p` or `top_k`**, which the model rejects. No tool sent them; the client now drops them with a warning.
 - **JPEG results are no longer saved as `.png`.** Generated and edited files named by the server (the default folder, or an `output_path` directory) now take their extension from the image bytes, and the reported MIME type matches. A file name you give in `output_path` is still used as written, without conversion; if its extension does not match the image, the result's `warnings` now says so. Existing files and records are not renamed.
 - **BMP, TIFF and MPO results are no longer saved as `.bin`.** Gemini is not expected to return them; if it does, the server names the file `.bmp`, `.tiff` or (for MPO, a JPEG with extra frames) `.jpg`.
 - **The Nano Banana 3 config default for `request_timeout`** is 300 s, the value the model registry already applied.

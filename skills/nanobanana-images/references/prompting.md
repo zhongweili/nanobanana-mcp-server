@@ -15,6 +15,9 @@ not rewrite or expand it. A good prompt is a short paragraph, not a list of tags
   Keep rendered text short; for long or dense text use the `pro` tier.
 - **Set the shape with `aspect_ratio`**, not with words like "landscape" in the
   prompt. Set the size with `resolution`.
+- **For a transparent image set `background` to `transparent`** (`nb3`) and describe
+  only the subject. Do not write "white background", "transparent background" or
+  "checkerboard": the model may paint what you name.
 - **Say what to avoid in `negative_prompt`**: "text, watermark, extra fingers".
 - **Be concrete about style references**: "in the style of a 1960s travel poster,
   flat colours, visible paper grain" rather than "retro".
@@ -68,6 +71,12 @@ generate_image(prompt="A high-resolution, studio-lit product photograph of a mat
 
 ```
 generate_image(prompt="A kawaii-style sticker of a sleepy red panda holding a cup of bubble tea. Bold, clean outlines, simple cel shading, vibrant palette (orange, cream, mint). White background, thick white border around the sticker.", negative_prompt="text, watermark")
+```
+
+With `nb3` the sticker can have a real transparent background. Leave the backdrop out:
+
+```
+generate_image(prompt="A kawaii-style sticker of a sleepy red panda holding a cup of bubble tea. Bold, clean outlines, simple cel shading, vibrant palette (orange, cream, mint), thick white border around the sticker.", model_tier="nb3", background="transparent")
 ```
 
 ### Iterative edit instruction
