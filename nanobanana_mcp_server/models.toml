@@ -21,8 +21,9 @@
 #   background      background = transparent | opaque
 #   custom_size     custom_size = "WIDTHxHEIGHT"
 #   image_search    enable_image_search (Google Image Search)
+#   mask            edit_image mask (black and white PNG)
 # `max_reference_images` (1-14, default 3) is how many input images one request may carry;
-# edit_image counts the image being edited.
+# edit_image counts the image being edited and its mask.
 #
 # IDs and prices checked 2026-12-01 against Google's model and pricing pages
 # (ai.google.dev now redirects to aistudio.google.com/docs):
@@ -36,6 +37,7 @@
 # background, custom_size, image_search and the 14 reference images checked 2026-12-12:
 #   https://docs.cloud.google.com/gemini/platform/models/capabilities/image-generation
 #   https://docs.cloud.google.com/gemini/platform/models/capabilities/transparent-images
+#   https://docs.cloud.google.com/gemini/platform/models/capabilities/mask-edit-images
 #   https://aistudio.google.com/docs/image-generation?generate-content=true
 # Prices are USD per output image, Gemini Developer API paid tier, not batch.
 # The "-preview" IDs are no longer listed there; they stay as fallbacks for
@@ -60,7 +62,7 @@ family = "nb3"
 candidates = ["gemini-nano-banana-3"]
 max_resolution = "8k"
 max_reference_images = 14
-supports = { thinking = true, grounding = true, extreme_aspect = true, background = true, custom_size = true, image_search = true }
+supports = { thinking = true, grounding = true, extreme_aspect = true, background = true, custom_size = true, image_search = true, mask = true }
 # Vertex AI's guide says 8K output (~67 MP) can take minutes and recommends a client
 # timeout of at least 300 s (or Cloud Storage output / streamGenerateContent). A shorter
 # timeout cuts the request while Google may already have generated and billed the image.

@@ -56,6 +56,7 @@ FAMILIES: Final = ("nb2", "nb3", "pro", "flash")
 RESOLUTIONS: Final = ("1k", "2k", "4k", "8k")
 SUPPORT_KEYS: Final = (
     "thinking", "grounding", "extreme_aspect", "background", "custom_size", "image_search",
+    "mask",
 )
 # Input images per request for a tier that does not set ``max_reference_images``.
 DEFAULT_MAX_REFERENCE_IMAGES: Final = 3

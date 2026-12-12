@@ -104,7 +104,7 @@ RETENTION_NOTE: Final = (
 TIER_HELP: Final = (
     "Model tier. 'auto' is the configured default tier and never upgrades on its own. "
     "Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, "
-    "grounding, background, custom_size, image search, number of reference images); an "
+    "grounding, background, custom_size, mask, image search, number of reference images); an "
     "unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices."
 )
 PREVIEW_HELP: Final = (
@@ -128,6 +128,14 @@ CUSTOM_SIZE_HELP: Final = (
     "ratio 1:8 to 8:1, area between 512x512 and 2048x2048. It replaces resolution and "
     "aspect_ratio: leave both out (aspect_ratio or a resolution other than '1k' next to "
     "it is an error). Priced as 1K up to 1024x1024 pixels of area, as 2K above."
+)
+MASK_HELP: Final = (
+    "Limits the edit to one area: a PNG with the same width and height as image, pure "
+    "white where it may change and pure black where it must stay (no grey, no "
+    "transparency). nb3 only. image must then be opaque and between 512x512 and 2048x2048 "
+    "pixels of area; leave resolution, aspect_ratio and custom_size out, the result has the "
+    "size of image. The whole result is encoded anew, so the black area keeps its content "
+    "but not its exact pixel values. Still describe the change in instruction."
 )
 SEARCH_COST_NOTE: Final = (
     "Google bills its search queries separately; they are not part of this estimate."
@@ -174,12 +182,13 @@ def check_combination(
     background: str | None = None,
     custom_size: CustomSize | None = None,
     image_search: bool = False,
+    mask: bool = False,
     references: int = 0,
     edited: int = 0,
 ) -> TierSpec:
     """The tier's spec, or ``unsupported_combination`` for the first unsupported value.
 
-    ``edited`` counts the images to edit: they share the tier's
+    ``edited`` counts the image to edit and its mask: they share the tier's
     ``max_reference_images`` with the ``references``.
     """
     spec = registry.get(tier)
@@ -195,6 +204,7 @@ def check_combination(
         ("background", background if background != "auto" else None, "background"),
         ("custom_size", str(custom_size) if custom_size else None, "custom_size"),
         ("enable_image_search", True if image_search else None, "image_search"),
+        ("mask", True if mask else None, "mask"),
     )
     for parameter, value, key in checks:
         if value is not None and not spec.supports.get(key, False):
@@ -303,7 +313,7 @@ def output_schema(local: bool) -> dict[str, Any]:
                 "thinking_level": _nullable("string"), "grounding": {"type": "boolean"},
                 # Present only when the call set them.
                 "custom_size": {"type": "string"}, "background": {"type": "string"},
-                "image_search": {"type": "boolean"},
+                "image_search": {"type": "boolean"}, "mask": {"type": "boolean"},
             }},
             "cost": {**obj, "properties": {
                 "estimated_usd": _nullable("number"), "confirmed": {"type": "boolean"},

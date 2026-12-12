@@ -68,7 +68,7 @@ async def test_schema(tmp_path: Path) -> None:
     async with Client(server, mode=MODERN) as client:
         tool = next(t for t in await client.list_tools() if t.name == "edit_image")
     props = tool.input_schema["properties"]
-    assert list(props) == ["image", "instruction", "reference_images", "n", "model_tier",
+    assert list(props) == ["image", "instruction", "mask", "reference_images", "n", "model_tier",
                            "resolution", "aspect_ratio", "custom_size", "background",
                            "thinking_level", "preview", "approved_cost_usd", "output_path"]
     assert tool.input_schema["required"] == ["image", "instruction"]

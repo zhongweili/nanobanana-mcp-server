@@ -98,7 +98,7 @@ def test_packaged_registry_has_the_four_tiers_and_checked_prices() -> None:
     assert dict(nb3.supports) == dict.fromkeys(SUPPORT_KEYS, True)
     assert dict(reg.tiers["nb2"].supports) == {
         "thinking": True, "grounding": True, "extreme_aspect": True,
-        "background": False, "custom_size": False, "image_search": True}
+        "background": False, "custom_size": False, "image_search": True, "mask": False}
     assert reg.reference_limits() == {"nb2": 3, "nb3": 14, "pro": 3, "flash": 3}
     assert reg.tiers["nb2"].supports["thinking"] and not reg.tiers["pro"].supports["thinking"]
     assert all(spec.pinned_by is None for spec in reg.tiers.values())

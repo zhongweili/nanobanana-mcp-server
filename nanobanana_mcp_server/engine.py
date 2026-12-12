@@ -214,6 +214,11 @@ def _output_options(
     return options
 
 
+def _with_role(part: gx.Part, role: gx.ImageReferenceType) -> gx.Part:
+    """``part`` marked as the image to edit or as its mask. Only sent together."""
+    return part.model_copy(update={"image_metadata": gx.ImageMetadata(reference_type=role)})
+
+
 def _tier_name(tier: ModelTier | str) -> str:
     return str(getattr(tier, "value", tier)).strip().lower()
 
@@ -430,12 +435,15 @@ class ImageEngine:
         aspect_ratio: str | None = None,
         background: str | None = None,
         custom_size: str | None = None,
+        mask: InputImage | None = None,
         parent_ids: Sequence[str] = (),
         progress: ProgressHook | None = None,
     ) -> EngineResult:
         """Edit one source image (plus optional reference images); ``n`` requests run
         concurrently. ``resolution`` None lets the model follow the source image;
-        ``custom_size`` and ``background`` are as in ``generate``."""
+        ``custom_size`` and ``background`` are as in ``generate``. ``mask`` (a PNG the size
+        of ``source``, white where it may change) is sent next to it; the caller has
+        checked both (``nb3_inputs.check_mask_edit``)."""
         _check_count(n)
         target = self._target(tier)
         client = target.client
@@ -443,6 +451,12 @@ class ImageEngine:
         flash = target.family == "flash"
         part = source.to_part()  # validates MIME before any call
         ref_parts = [img.to_part() for img in references]
+        source_parts = [part]
+        if mask is not None:
+            if flash:
+                raise ValidationError(f"Tier {target.tier!r} (family 'flash') takes no mask")
+            source_parts = [_with_role(part, gx.ImageReferenceType.BASE_IMAGE),
+                            _with_role(mask.to_part(), gx.ImageReferenceType.MASK)]
         output = _output_options(target, background, custom_size)
         if custom_size:
             resolution = None
@@ -477,7 +491,7 @@ class ImageEngine:
             base_meta.update(output)
 
         plan = _Plan(
-            contents=[part, *ref_parts, text],
+            contents=[*source_parts, *ref_parts, text],
             config=config,
             aspect_ratio=aspect_ratio,
             system_instruction=None,

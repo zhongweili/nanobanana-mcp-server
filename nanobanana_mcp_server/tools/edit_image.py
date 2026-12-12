@@ -18,6 +18,8 @@ from pydantic import Field
 
 from ..confirm import open_spend_gate
 from ..core.exceptions import ToolCallError
+from ..engine import InputImage
+from ..nb3_inputs import check_mask_edit, check_mask_options
 from ..progress import ImageProgress
 from ..services import services_from
 from ..sizes import resolve_custom_size
@@ -28,6 +30,7 @@ from .image_common import (
     BACKGROUND_HELP,
     COST_HELP,
     CUSTOM_SIZE_HELP,
+    MASK_HELP,
     OUTPUT_HELP,
     PREVIEW_HELP,
     RETENTION_NOTE,
@@ -87,19 +90,28 @@ async def run_edit(
     output_path: str | None = None,
     background: str = "auto",
     custom_size: str | None = None,
+    mask: str | None = None,
 ) -> ToolResult | InputRequiredResult:
     services = services_from(ctx)
     try:
         registry = services.model_registry()
         tier = registry.resolve_tier(model_tier)
-        size = resolve_custom_size(custom_size, resolution=resolution, aspect_ratio=aspect_ratio)
+        if mask is None:
+            size = resolve_custom_size(custom_size, resolution=resolution,
+                                       aspect_ratio=aspect_ratio)
+        else:
+            size = None
         if size is not None:
             resolution = None
         price_resolution = size.billed_as if size is not None else resolution
         spec = check_combination(registry, tier, resolution=resolution,
                                  aspect_ratio=aspect_ratio, thinking_level=thinking_level,
                                  background=background, custom_size=size,
-                                 references=len(reference_images), edited=1)
+                                 mask=mask is not None, references=len(reference_images),
+                                 edited=1 if mask is None else 2)
+        if mask is not None:
+            check_mask_options(resolution=resolution, aspect_ratio=aspect_ratio,
+                               custom_size=custom_size)
         policy = services.source_policy()
         if output_path is not None:
             if not local:
@@ -109,18 +121,29 @@ async def run_edit(
         resolver = SourceResolver(services.store, policy)
         source = await asyncio.to_thread(resolver.resolve, image, "image")
         refs = await asyncio.to_thread(resolver.resolve_all, reference_images, "reference_images")
+        shown_size = str(size) if size is not None else None
+        masked = mask_input = None
+        if mask is not None:
+            masked = await asyncio.to_thread(resolver.resolve, mask, "mask")
+            checked = await asyncio.to_thread(check_mask_edit, source.data, masked.data)
+            mask_input = InputImage(data=checked.mask_png, mime_type="image/png")
+            price_resolution, shown_size = checked.size.billed_as, str(checked.size)
         parent_ids = [r.image_id for r in (source, *refs) if r.image_id]
         request = {"n_requested": n, "resolution": resolution, "aspect_ratio": aspect_ratio,
                    "thinking_level": thinking_level, "grounding": False,
                    **optional_request(background, size)}
+        if masked is not None:
+            request["mask"] = True
         handle_params = {"tool": "edit_image", "requested_tier": model_tier, "model_tier": tier,
                          "model_id": None, **request, "source_id": source.image_id,
                          "reference_ids": [r.image_id for r in refs],
                          "approved_cost_usd": approved_cost_usd}
+        if masked is not None:
+            handle_params["mask_id"] = masked.image_id
         gate = await open_spend_gate(ctx, services, tool="edit_image", spec=spec,
                                      resolution=price_resolution, n=n,
                                      approved_cost_usd=approved_cost_usd,
-                                     size=str(size) if size is not None else None)
+                                     size=shown_size)
         if isinstance(gate, InputRequiredResult):
             return gate  # MRTR: the client asks the user and retries (design 5.3)
         try:
@@ -129,7 +152,8 @@ async def run_edit(
                 thinking_level=thinking_level, output_path=output_path,
                 handle_params=handle_params, references=[r.input_image() for r in refs],
                 resolution=resolution, aspect_ratio=aspect_ratio, background=background,
-                custom_size=str(size) if size is not None else None, parent_ids=parent_ids,
+                custom_size=str(size) if size is not None else None, mask=mask_input,
+                parent_ids=parent_ids,
                 progress=ImageProgress(ctx, n, verb="Editing"),
             )
         except BaseException:
@@ -140,8 +164,8 @@ async def run_edit(
         return await asyncio.to_thread(
             build_result, services, result, verb="Edited", spec=spec,
             requested_tier=model_tier, request=request, preview=preview,
-            inputs=[source, *refs], local=local, cost=cost,
-            resource_links=client_reads_resource_links(ctx), price_resolution=price_resolution,
+            inputs=[source, *([masked] if masked is not None else []), *refs],
+            local=local, cost=cost, resource_links=client_reads_resource_links(ctx), price_resolution=price_resolution,
         )
     except Exception as e:
         err = error_for(e)
@@ -183,6 +207,8 @@ def register_edit_image_tool(
     think_field = Field(description="Reasoning depth for tiers that support it (nb2, nb3).")
     cost_field = Field(description=COST_HELP, ge=0)
     bg_field = Field(description=BACKGROUND_HELP)
+    mask_field = Field(description=f"{MASK_HELP} Given like image, as {source_help(local)}.",
+                       min_length=1)
     size_field = Field(description=CUSTOM_SIZE_HELP)
 
     if local:
@@ -191,6 +217,7 @@ def register_edit_image_tool(
         async def edit_image(
             image: Annotated[str, image_field],
             instruction: Annotated[str, instr_field],
+            mask: Annotated[str | None, mask_field] = None,
             reference_images: Annotated[list[str], ref_field] = [],  # noqa: B006
             n: Annotated[int, n_field] = 1,
             model_tier: Annotated[TierName, tier_field()] = "auto",
@@ -210,7 +237,7 @@ def register_edit_image_tool(
                 resolution=resolution, aspect_ratio=aspect_ratio,
                 thinking_level=thinking_level, preview=preview,
                 approved_cost_usd=approved_cost_usd, output_path=output_path,
-                background=background, custom_size=custom_size,
+                background=background, custom_size=custom_size, mask=mask,
             )
 
     else:
@@ -219,6 +246,7 @@ def register_edit_image_tool(
         async def edit_image_remote(
             image: Annotated[str, image_field],
             instruction: Annotated[str, instr_field],
+            mask: Annotated[str | None, mask_field] = None,
             reference_images: Annotated[list[str], ref_field] = [],  # noqa: B006
             n: Annotated[int, n_field] = 1,
             model_tier: Annotated[TierName, tier_field()] = "auto",
@@ -237,5 +265,5 @@ def register_edit_image_tool(
                 resolution=resolution, aspect_ratio=aspect_ratio,
                 thinking_level=thinking_level, preview=preview,
                 approved_cost_usd=approved_cost_usd, background=background,
-                custom_size=custom_size,
+                custom_size=custom_size, mask=mask,
             )

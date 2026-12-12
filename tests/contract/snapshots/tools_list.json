@@ -195,9 +195,22 @@
             "minLength": 1,
             "type": "string"
           },
+          "mask": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Limits the edit to one area: a PNG with the same width and height as image, pure white where it may change and pure black where it must stay (no grey, no transparency). nb3 only. image must then be opaque and between 512x512 and 2048x2048 pixels of area; leave resolution, aspect_ratio and custom_size out, the result has the size of image. The whole result is encoded anew, so the black area keeps its content but not its exact pixel values. Still describe the change in instruction. Given like image, as an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id."
+          },
           "model_tier": {
             "default": "auto",
-            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding, background, custom_size, image search, number of reference images); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
+            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding, background, custom_size, mask, image search, number of reference images); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
             "enum": [
               "nb2",
               "nb3",
@@ -479,6 +492,9 @@
               "image_search": {
                 "type": "boolean"
               },
+              "mask": {
+                "type": "boolean"
+              },
               "n_requested": {
                 "type": "integer"
               },
@@ -654,7 +670,7 @@
           },
           "model_tier": {
             "default": "auto",
-            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding, background, custom_size, image search, number of reference images); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
+            "description": "Model tier. 'auto' is the configured default tier and never upgrades on its own. Capabilities differ per tier (resolution, extreme aspect ratios, thinking_level, grounding, background, custom_size, mask, image search, number of reference images); an unsupported combination is an error naming the tiers that support it. See list_models for model IDs, capabilities and prices.",
             "enum": [
               "nb2",
               "nb3",
@@ -945,6 +961,9 @@
                 "type": "boolean"
               },
               "image_search": {
+                "type": "boolean"
+              },
+              "mask": {
                 "type": "boolean"
               },
               "n_requested": {
