@@ -346,7 +346,7 @@ async def test_cancelling_a_sync_call_drops_images_waiting_for_a_slot(
     gate.release.set()
     await asyncio.sleep(0.05)
     assert len(models.calls) == 1  # images 2 and 3 never reached Gemini
-    assert ledger_rows(store) == []  # the whole reservation went back
+    assert ledger_rows(store) == [(1, 0.067)]  # image 1 was sent; 2 and 3 went back
 
 
 # --- which calls become tasks ---------------------------------------------------------------
@@ -661,15 +661,15 @@ async def test_cancel_stops_images_that_have_not_started(
         assert ledger_total(store) == pytest.approx(0.201)
         await task.cancel()
 
-        async def refunded() -> bool:
-            return ledger_rows(store) == []
+        async def settled() -> bool:
+            return ledger_rows(store) == [(1, 0.067)]  # the image that was sent stays booked
 
-        await wait_for(refunded)
+        await wait_for(settled)
         assert (await task.status()).status == "cancelled"
         gate.release.set()
         await asyncio.sleep(0.1)
     assert len(models.calls) == 1  # the two images that had not started never reached Gemini
-    assert ledger_rows(store) == []
+    assert ledger_rows(store) == [(1, 0.067)]
     assert not list((tmp_path / "out").glob("*.png"))
 
 

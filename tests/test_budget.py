@@ -246,7 +246,7 @@ def test_reserve_refund_and_partial_settle(store: ImageStore) -> None:
 
 @pytest.mark.asyncio
 async def test_failed_call_is_refunded(tmp_path: Path, store: ImageStore) -> None:
-    models = FakeModels(default=lambda: api_error_for_tests(500))
+    models = FakeModels(default=lambda: api_error_for_tests(400))
     server, _, models = guarded(tmp_path, store, policy(DAY10), models)
     result = await call(server, {"prompt": "x", "n": 2})
     assert error_of(result)["code"] == "upstream_error"
@@ -270,7 +270,7 @@ async def test_partial_success_keeps_only_the_returned_images(
 
 
 @pytest.mark.asyncio
-async def test_cancelled_call_is_refunded(tmp_path: Path, store: ImageStore) -> None:
+async def test_cancelled_call_stays_booked(tmp_path: Path, store: ImageStore) -> None:
     async def hang() -> Any:
         await asyncio.sleep(3600)
 
@@ -287,7 +287,7 @@ async def test_cancelled_call_is_refunded(tmp_path: Path, store: ImageStore) -> 
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    assert total(store) == 0
+    assert total(store) == pytest.approx(0.067)  # it had gone out: Google may charge for it
 
 
 # --- hard caps -------------------------------------------------------------------------------

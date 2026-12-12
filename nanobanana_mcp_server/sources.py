@@ -47,8 +47,9 @@ logger = logging.getLogger(__name__)
 
 LOCAL: Final = "local"
 REMOTE: Final = "remote"
-# A file or a URL may hold 20 MB. An ``image_id`` may stand for 50 MB, so that the large 4K PNGs
-# the server itself made can be edited; ``upscale_image`` takes 50 MB from a file too. That is
+# A file or a URL may hold 20 MB, and so may the ``image_id`` of an imported one. An image the
+# server itself made may hold 50 MB, so that its large 4K PNGs can be edited; ``upscale_image``
+# takes 50 MB from any source (and imports it: hence the rule for imported handles). That is
 # about 67 MB of base64: Google's pages give 20 MB or (newer) 100 MB for a whole inline
 # request. The pixel limit is the same for every kind of source.
 MAX_SOURCE_BYTES: Final = 20 * 1024 * 1024
@@ -94,8 +95,8 @@ class SourcePolicy:
     profile: str = LOCAL
     allowed_dirs: tuple[str, ...] = ()
     allow_https: bool = False
-    max_bytes: int = MAX_SOURCE_BYTES  # files and https addresses
-    max_handle_bytes: int = MAX_HANDLE_BYTES
+    max_bytes: int = MAX_SOURCE_BYTES  # files, https addresses and what was imported from them
+    max_handle_bytes: int = MAX_HANDLE_BYTES  # images the server made
     max_pixels: int = MAX_SOURCE_PIXELS
     https_timeout: float = HTTPS_TIMEOUT_SECONDS
     _roots: tuple[Path, ...] = field(default=(), init=False, repr=False, compare=False)
@@ -204,9 +205,9 @@ def _svg_source(label: str, preview_id: str | None = None, **details: Any) -> To
 
 
 def _check_limits(label: str, policy: SourcePolicy, *, size_bytes: int | None = None,
-                  pixels: tuple[int, int] | None = None, handle: bool = False) -> None:
-    """``input_too_large`` over the byte limit (its own for a handle) or the pixel limit."""
-    max_bytes = policy.max_handle_bytes if handle else policy.max_bytes
+                  pixels: tuple[int, int] | None = None, made_here: bool = False) -> None:
+    """``input_too_large`` over the byte limit (higher for an image the server made) or the pixel limit."""
+    max_bytes = policy.max_handle_bytes if made_here else policy.max_bytes
     if size_bytes is not None and size_bytes > max_bytes:
         raise _fail("input_too_large", f"{label} is larger than {max_bytes} bytes.",
                     max_bytes=max_bytes)
@@ -549,7 +550,8 @@ class SourceResolver:
             live = store is not None and store.get(preview_id) is not None
             raise _svg_source(f"{label}: {image_id}", preview_id if live else None,
                               image_id=image_id)
-        _check_limits(label, self.policy, handle=True, size_bytes=rec.size_bytes,
+        _check_limits(label, self.policy, made_here=rec.kind in ("generated", "edited"),
+                      size_bytes=rec.size_bytes,
                       pixels=(rec.width, rec.height) if rec.width and rec.height else None)
         found = store.read_image(image_id) if store is not None else None
         if found is None:

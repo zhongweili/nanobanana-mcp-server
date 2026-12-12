@@ -75,10 +75,20 @@ class GeminiCallError(GeminiAPIError):
 
     code = "upstream_error"
     retryable = False
+    # USD the spend ledger keeps for the failed call: Google may charge for it.
+    booked_usd: float | None = None
 
     def __init__(self, message: str, *, status: int | None = None) -> None:
         super().__init__(message)
         self.status = status
+
+    @property
+    def details(self) -> dict[str, object]:
+        """What is known about the failure, for the tool error's ``details``."""
+        known = {"status": self.status, "reason": getattr(self, "reason", None),
+                 "finish_reason": getattr(self, "finish_reason", None),
+                 "booked_usd": self.booked_usd}
+        return {key: value for key, value in known.items() if value is not None}
 
 
 class RateLimitedError(GeminiCallError):

@@ -5,9 +5,12 @@
   *estimate*, never Google's bill.
 * **Hard caps**: daily and monthly limits, per caller (``owner``) and global.
   The check and the booking run in one SQLite ``BEGIN IMMEDIATE`` transaction:
-  the estimate is reserved before Gemini is called, and refunded (fully, or the
-  share of the images that did not come back) afterwards. No tool argument,
-  ``approved_cost_usd`` included, can lift a cap.
+  the estimate is reserved before Gemini is called and settled afterwards. No tool
+  argument, ``approved_cost_usd`` included, can lift a cap.
+* **Failed requests** (decision D036, every tool alike; ``charge.Charge``): one that never
+  went out, that Gemini refused (4xx) or that it answered without a usable image is
+  refunded. One that went out and then timed out, was cancelled, lost its connection or got
+  a 5xx keeps its estimate: whether Google bills it is unknown here.
 * **Windows**: a day runs from 00:00 to 24:00 and a month from the 1st at 00:00,
   in ``NANOBANANA_BUDGET_TZ`` (an IANA name such as ``Asia/Shanghai`` or
   ``UTC``); unset, the server machine's local time zone. Ledger rows store UTC.

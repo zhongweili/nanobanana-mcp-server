@@ -26,7 +26,6 @@ from mcp.types import ImageContent, ResourceLink, TextContent
 from ..budget import SEARCH_QUERY_USD, estimate_cost
 from ..core.exceptions import (
     GeminiCallError,
-    ModelUnavailableError,
     ToolCallError,
     ValidationError,
 )
@@ -258,14 +257,8 @@ def error_for(exc: BaseException) -> ToolResult | None:
     """The design 3.8 error result for ``exc``; None for unexpected errors (re-raised)."""
     if isinstance(exc, ToolCallError):
         return error_result(exc.code, exc.message, retryable=exc.retryable, details=exc.details)
-    if isinstance(exc, ModelUnavailableError):
-        return error_result(exc.code, str(exc), details=exc.details)
     if isinstance(exc, GeminiCallError):
-        details: dict[str, Any] = {}
-        for attr in ("status", "reason", "finish_reason"):
-            if getattr(exc, attr, None) is not None:
-                details[attr] = getattr(exc, attr)
-        return error_result(exc.code, str(exc), retryable=exc.retryable, details=details)
+        return error_result(exc.code, str(exc), retryable=exc.retryable, details=exc.details)
     if isinstance(exc, ValidationError):
         return error_result("invalid_argument", str(exc))
     return None
@@ -518,6 +511,9 @@ def build_result(
             f"{len(result.errors)} of {result.requested} request(s) failed "
             f"({error_code(first)}: {first})."
         )
+        if result.uncertain:
+            warnings.append(f"Google may still charge for {result.uncertain} of them, so the "
+                            "cost includes their estimate.")
     images = [_image_object(services, m, local) for m in metas]
     previews = _preview_blocks(services, metas, preview, local, warnings)
 

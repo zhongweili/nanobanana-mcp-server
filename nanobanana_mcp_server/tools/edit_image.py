@@ -155,10 +155,10 @@ async def run_edit(
                 resolution=resolution, aspect_ratio=aspect_ratio, background=background,
                 custom_size=str(size) if size is not None else None, mask=mask_input,
                 parent_ids=parent_ids,
-                progress=ImageProgress(ctx, n, verb="Editing"),
+                progress=ImageProgress(ctx, n, verb="Editing"), charges=gate.charges,
             )
-        except BaseException:
-            gate.refund()  # design 6.4: a failed call gives the reservation back
+        except BaseException as e:
+            gate.refund(e)  # what Google may have charged for stays booked
             raise
         await gate.settle(result)
         cost = await gate.cost()

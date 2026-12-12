@@ -104,10 +104,10 @@ async def run_upscale(
                 tier=spec.name, source=source.input_image(), resolution=resolution,
                 output_path=output_path, handle_params=handle_params,
                 parent_ids=[source.image_id] if source.image_id else [],
-                progress=ImageProgress(ctx, 1, verb="Upscaling"),
+                progress=ImageProgress(ctx, 1, verb="Upscaling"), charges=gate.charges,
             )
-        except BaseException:
-            gate.refund()  # design 6.4: a failed call gives the reservation back
+        except BaseException as e:
+            gate.refund(e)  # what Google may have charged for stays booked
             raise
         await gate.settle(result, actual_usd=usage_cost(spec, result.usage.get(1)))
         cost = await gate.cost()

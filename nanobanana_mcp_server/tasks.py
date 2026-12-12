@@ -25,7 +25,7 @@ task the spend gate is the same code as inline (``confirm.open_spend_gate``):
 a confirmation is an ``InputRequiredResult`` that parks the task in
 ``input_required`` until ``tasks/update`` brings the answer, and ``tasks/cancel``
 cancels the running call, so images still waiting for a slot never reach Gemini
-and the reservation is refunded.
+and are refunded; those already sent stay booked at their estimate.
 
 Handshake-era (``<=2025-11-25``) clients never get a task. FastMCP would still
 list ``execution.taskSupport`` for them (the 2025-11-25 core-tasks hint, which

@@ -14,10 +14,12 @@ from typing import TYPE_CHECKING, Any, cast
 from urllib.parse import urlsplit
 
 from google import genai
+from google.auth import exceptions as auth_errors
 from google.genai import errors as genai_errors
 from google.genai import types as gx
 import httpx2
 
+from ..charge import Charge
 from ..config.settings import (
     AuthMethod,
     BaseModelConfig,
@@ -50,6 +52,16 @@ _http_timeouts: list[type[Exception]] = [TimeoutError, httpx2.TimeoutException]
 with contextlib.suppress(ImportError):
     _http_timeouts.append(importlib.import_module("httpx").TimeoutException)
 HTTP_TIMEOUTS = tuple(_http_timeouts)
+
+# Failures before a request leaves this machine: no connection, or no credentials to send.
+_not_sent: list[type[Exception]] = [httpx2.ConnectError, httpx2.ConnectTimeout, httpx2.PoolTimeout,
+                                    auth_errors.DefaultCredentialsError, auth_errors.RefreshError]
+with contextlib.suppress(ImportError):
+    _httpx = importlib.import_module("httpx")
+    _not_sent += [_httpx.ConnectError, _httpx.ConnectTimeout, _httpx.PoolTimeout]
+with contextlib.suppress(ImportError):  # google-genai uses aiohttp when it is installed
+    _not_sent.append(importlib.import_module("aiohttp").ClientConnectorError)
+NOT_SENT_ERRORS = tuple(_not_sent)
 
 # finish_reason / block_reason names that mean "withheld for safety or policy".
 SAFETY_REASONS = frozenset(
@@ -392,6 +404,7 @@ class GeminiClient:
         model: str | None = None,
         limiter: AbstractAsyncContextManager[Any] | None = None,
         min_timeout: float = 0.0,
+        charge: Charge | None = None,
     ) -> Any:
         """Call ``models.generate_content`` through ``client.aio``, with retries.
 
@@ -403,7 +416,7 @@ class GeminiClient:
         request is in flight: it is released for each backoff wait and taken again
         before the retry, so a waiting call never blocks other calls. ``min_timeout``
         (seconds) is what every attempt gets at least, even when the tier's timeout or
-        what is left of ``total_timeout`` is shorter.
+        what is left of ``total_timeout`` is shorter. ``charge`` is told what went out.
         """
         request_config = self.build_config(
             config,
@@ -418,14 +431,16 @@ class GeminiClient:
         model_id = model or self.model_name
         api_kwargs = {"model": model_id, "contents": contents, "config": request_config}
         self.logger.debug(f"Calling Gemini API: model={model_id}")
-        return await self._call_with_retry(api_kwargs, limiter, min_timeout)
+        return await self._call_with_retry(api_kwargs, limiter, min_timeout, charge or Charge())
 
     async def _call_with_retry(
         self,
         api_kwargs: dict[str, Any],
-        limiter: AbstractAsyncContextManager[Any] | None = None,
-        min_timeout: float = 0.0,
+        limiter: AbstractAsyncContextManager[Any] | None,
+        min_timeout: float,
+        charge: Charge,
     ) -> Any:
+        models = self.client.aio.models  # missing credentials fail here, before anything is sent
         policy = self.retry_policy
         deadline: float | None = None  # starts once the first request may go out
         attempt = 0
@@ -442,12 +457,20 @@ class GeminiClient:
                 limit = max(remaining, min_timeout)
                 try:
                     async with asyncio.timeout(limit):
-                        return await self.client.aio.models.generate_content(**api_kwargs)
+                        charge.sent()
+                        return await models.generate_content(**api_kwargs)
                 except HTTP_TIMEOUTS as e:
+                    if isinstance(e, NOT_SENT_ERRORS):
+                        charge.cleared()
                     raise UpstreamTimeoutError(
                         f"Gemini call timed out (limit {max(policy.total_timeout, min_timeout):g}s)"
                     ) from e
+                except NOT_SENT_ERRORS:
+                    charge.cleared()
+                    raise
                 except genai_errors.APIError as e:
+                    if isinstance(e.code, int) and 400 <= e.code < 500:
+                        charge.cleared()
                     mapped = map_api_error(e, api_kwargs.get("model"))
                     if not mapped.retryable or attempt >= policy.max_attempts:
                         self.logger.error(f"{mapped} (attempt {attempt}/{policy.max_attempts})")
@@ -474,12 +497,14 @@ class GeminiClient:
         model: str | None = None,
         limiter: AbstractAsyncContextManager[Any] | None = None,
         min_timeout: float = 0.0,
+        charge: Charge | None = None,
     ) -> ResponseImages:
         """One request; returns its image bytes or raises a ``GeminiCallError``.
 
         With ``image_search`` the result's ``search`` holds what must be shown with them.
         With ``config["svg_layers"]`` the SVG, if there is one, comes after the PNG preview.
         """
+        charge = charge or Charge()
         response = await self.generate_content(
             contents,
             config,
@@ -490,9 +515,14 @@ class GeminiClient:
             model=model,
             limiter=limiter,
             min_timeout=min_timeout,
+            charge=charge,
         )
-        images = ResponseImages(
-            self.extract_images(response, svg=bool(config and config.get("svg_layers"))))
+        try:
+            images = ResponseImages(
+                self.extract_images(response, svg=bool(config and config.get("svg_layers"))))
+        except GeminiCallError:
+            charge.cleared()
+            raise
         images.usage = self.extract_usage(response)
         images.search_queries = self.count_search_queries(response)
         if image_search:

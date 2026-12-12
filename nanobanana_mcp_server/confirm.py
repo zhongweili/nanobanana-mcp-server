@@ -25,7 +25,7 @@ itself, so it only replaces the confirmation dialog, never a cap.
 from __future__ import annotations
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import json
 import logging
 import math
@@ -45,7 +45,8 @@ from .budget import (
     request_price,
     search_allowance,
 )
-from .core.exceptions import ToolCallError
+from .charge import Charge
+from .core.exceptions import GeminiCallError, ToolCallError
 
 if TYPE_CHECKING:
     from .budget import LimitStatus, SpendCheck
@@ -224,36 +225,49 @@ class SpendGate:
     charged_usd: float | None = None
     # The part of ``unit_usd`` that is the allowance for search queries.
     search_usd: float = 0.0
+    # One per request, filled in while the call runs: what Google may charge for.
+    charges: list[Charge] = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.charges = [Charge() for _ in range(self.n)]
 
     async def settle(self, result: EngineResult, *, actual_usd: float | None = None) -> None:
-        """Keep the estimate for the images that came back; refund the rest.
+        """Keep the estimate for the images that came back, and for the failed requests that
+        Google may charge for (``Charge``); refund the rest.
 
         ``actual_usd`` is what the call cost by Gemini's token counts, when known. The
         allowance for searches is replaced by the queries the responses report."""
         images = min(self.n, len(result.images))
+        uncertain = min(self.n - images, result.uncertain)
         if actual_usd is None and self.unit_usd is not None and self.search_usd:
             actual_usd = round((self.unit_usd - self.search_usd) * images
-                               + result.search_queries * SEARCH_QUERY_USD, 6)
+                               + result.search_queries * SEARCH_QUERY_USD
+                               + self.unit_usd * uncertain, 6)
         if actual_usd is not None:
             self.charged_usd = round(actual_usd, 4)
         elif self.unit_usd is not None:
-            self.charged_usd = round(self.unit_usd * images, 4)
+            self.charged_usd = round(self.unit_usd * (images + uncertain), 4)
         if self.ledger is not None and self.reservation is not None:
-            await asyncio.to_thread(self.ledger.settle, self.reservation, images=images,
-                                    model_id=result.model_id, actual_usd=actual_usd)
+            await asyncio.to_thread(self.ledger.settle, self.reservation,
+                                    images=images + uncertain, model_id=result.model_id,
+                                    actual_usd=actual_usd)
 
-    def refund(self) -> None:
-        """The call failed (or was cancelled): give the whole reservation back.
+    def refund(self, error: BaseException | None = None) -> None:
+        """The call failed (or was cancelled): give the reservation back, except the estimate
+        of every request Google may charge for (``Charge``). ``error`` is told what stays.
 
         Synchronous on purpose: it also runs while a cancellation unwinds, where
-        awaiting a worker thread could be interrupted. It is one SQLite delete.
+        awaiting a worker thread could be interrupted. It is one SQLite statement.
         """
+        kept = sum(charge.possible for charge in self.charges)
         if self.ledger is not None and self.reservation is not None \
                 and not self.reservation.settled:
             try:
-                self.ledger.refund(self.reservation)
+                booked = self.ledger.settle(self.reservation, images=kept, model_id=None)
+                if booked and isinstance(error, GeminiCallError):
+                    error.booked_usd = booked
             except Exception as e:
-                logger.error(f"Could not refund a spend reservation: {e}")
+                logger.error(f"Could not settle the spend reservation of a failed call: {e}")
 
     async def cost(self) -> dict[str, Any]:
         """The ``cost`` block of the result (design 3.7)."""
@@ -310,7 +324,7 @@ async def open_spend_gate(
     the estimate is). Each of the ``n`` requests carries ``input_images`` and may use
     ``search_kinds`` kinds of search. ``unit_usd`` replaces the estimate per request.
 
-    Returns the gate (settle or refund it after the call) or the MRTR
+    Returns the gate (pass its ``charges`` to the engine, then settle or refund it) or the MRTR
     ``InputRequiredResult`` to hand back. Raises ``budget_exceeded``,
     ``confirmation_required``, ``spend_declined`` or ``invalid_argument``.
     """

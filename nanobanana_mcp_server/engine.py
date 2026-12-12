@@ -28,6 +28,7 @@ from fastmcp.utilities.types import Image as MCPImage
 from google.genai import types as gx
 from PIL import Image as PILImage
 
+from .charge import Charge
 from .config.constants import TEMP_FILE_SUFFIX, THUMBNAIL_SIZE
 from .core.exceptions import (
     ImageProcessingError,
@@ -171,6 +172,8 @@ class EngineResult:
     usage: dict[int, TokenUsage] = field(default_factory=dict)
     # Search queries of all responses that brought images.
     search_queries: int = 0
+    # Failed requests that Google may charge for all the same (a timeout, say).
+    uncertain: int = 0
 
     @property
     def previews(self) -> list[MCPImage]:
@@ -343,6 +346,7 @@ class ImageEngine:
         handle_params: dict[str, Any] | None = None,
         parent_ids: Sequence[str] = (),
         progress: ProgressHook | None = None,
+        charges: Sequence[Charge] | None = None,
     ) -> EngineResult:
         """Text (plus optional reference images) to ``n`` images, requested concurrently.
 
@@ -350,7 +354,8 @@ class ImageEngine:
         off unless the caller asks for it. ``image_search`` adds Google Image Search.
         ``custom_size`` (``"1920x1080"``) replaces ``resolution`` and ``aspect_ratio``.
         Whether the tier supports these is the caller's check (``check_combination``).
-        ``progress`` hears when each request starts and finishes.
+        ``progress`` hears when each request starts and finishes; ``charges``, one per
+        request, hold what Google may charge for, also when the call fails or is cancelled.
         """
         _check_count(n)
         target = self._target(tier)
@@ -424,6 +429,7 @@ class ImageEngine:
             handle_params=handle_params,
             name_for=lambda i, j, digest, ts: f"{prefix}_{ts}_{i}_{j}_{digest}",
             progress=progress,
+            charges=charges,
         )
 
     async def edit(
@@ -444,6 +450,7 @@ class ImageEngine:
         mask: InputImage | None = None,
         parent_ids: Sequence[str] = (),
         progress: ProgressHook | None = None,
+        charges: Sequence[Charge] | None = None,
     ) -> EngineResult:
         """Edit one source image (plus optional reference images); ``n`` requests run
         concurrently. ``resolution`` None lets the model follow the source image;
@@ -516,6 +523,7 @@ class ImageEngine:
             handle_params=handle_params,
             name_for=lambda i, j, digest, ts: f"{prefix}_{ts}_{i}_{j}_{digest}",
             progress=progress,
+            charges=charges,
         )
 
     async def upscale(
@@ -528,6 +536,7 @@ class ImageEngine:
         handle_params: dict[str, Any] | None = None,
         parent_ids: Sequence[str] = (),
         progress: ProgressHook | None = None,
+        charges: Sequence[Charge] | None = None,
     ) -> EngineResult:
         """Enlarge one image towards ``resolution`` (``2k``, ``4k``, ``8k``); no prompt.
 
@@ -565,6 +574,7 @@ class ImageEngine:
             handle_params=handle_params,
             name_for=lambda i, j, digest, ts: f"upscale_{target.tier}_{ts}_{i}_{j}_{digest}",
             progress=progress,
+            charges=charges,
         )
 
     async def layer(
@@ -580,6 +590,7 @@ class ImageEngine:
         handle_params: dict[str, Any] | None = None,
         parent_ids: Sequence[str] = (),
         progress: ProgressHook | None = None,
+        charges: Sequence[Charge] | None = None,
     ) -> EngineResult:
         """One picture as layers: ``fmt`` ``svg`` (one SVG and its PNG preview) or ``png``.
 
@@ -630,6 +641,7 @@ class ImageEngine:
             handle_params=handle_params,
             name_for=lambda _i, j, digest, ts: f"{fmt}_layers_{target.tier}_{ts}_{j}_{digest}",
             progress=progress,
+            charges=charges,
         )
         if result.errors:  # parts of the one response, not failed requests
             result.warnings.append(
@@ -673,11 +685,13 @@ class ImageEngine:
         handle_params: dict[str, Any] | None,
         name_for: Callable[[int, int, str, str], str],
         progress: ProgressHook | None = None,
+        charges: Sequence[Charge] | None = None,
     ) -> EngineResult:
+        charges = charges or [Charge() for _ in range(n)]
         op_id = self._progress_start(operation, n, prompt)
         try:
             outcomes, model_id, warnings = await self._request_with_fallback(
-                target, n, plan, progress)
+                target, n, plan, progress, charges)
             result = EngineResult(tier=target.tier, model_id=model_id, requested=n,
                                   warnings=warnings)
             base_meta = dict(plan.base_meta, model=model_id)
@@ -718,6 +732,12 @@ class ImageEngine:
                 plan.layers,
             )
             result.errors.extend(decode_errors)
+            returned = {image.metadata["response_index"] for image in result.images}
+            for i, _ in successes:
+                if i not in returned:  # unreadable, as good as no image: not booked
+                    charges[i - 1].cleared()
+            result.uncertain = sum(charge.possible for i, charge in enumerate(charges, start=1)
+                                   if i not in returned)
             if not result.images:
                 raise result.errors[0]
             if output_path:
@@ -730,7 +750,8 @@ class ImageEngine:
         return result
 
     async def _request_with_fallback(
-        self, target: _Target, n: int, plan: _Plan, progress: ProgressHook | None = None
+        self, target: _Target, n: int, plan: _Plan, progress: ProgressHook | None,
+        charges: Sequence[Charge],
     ) -> tuple[list[list[bytes] | BaseException], str, list[str]]:
         """Send the ``n`` requests to the first usable candidate (design 7.3).
 
@@ -759,7 +780,8 @@ class ImageEngine:
                 min_timeout=LAYER_TIMEOUT_SECONDS if plan.layers else 0.0,
                 model=None if target.legacy else model_id,
             )
-            outcomes = await self._request_all(n, call, limiter=limiter, progress=progress)
+            outcomes = await self._request_all(
+                n, call, limiter=limiter, progress=progress, charges=charges)
             missing = [o for o in outcomes if isinstance(o, ModelNotFoundError)]
             if target.legacy or not missing or len(missing) < len(outcomes):
                 if book is not None and any(not isinstance(o, BaseException) for o in outcomes):
@@ -784,8 +806,9 @@ class ImageEngine:
         n: int,
         call: Callable[..., Awaitable[list[bytes]]],
         *,
-        limiter: Any = None,
-        progress: ProgressHook | None = None,
+        limiter: Any,
+        progress: ProgressHook | None,
+        charges: Sequence[Charge],
     ) -> list[list[bytes] | BaseException]:
         """Run ``n`` calls concurrently; results in call order.
 
@@ -795,7 +818,7 @@ class ImageEngine:
         still running and waits for them to finish; calls still waiting for a
         slot of the limit are dropped before they reach Gemini.
         """
-        tasks = [asyncio.ensure_future(self._request_one(slot, call, limiter, progress))
+        tasks = [asyncio.ensure_future(self._request_one(slot, call, limiter, progress, charges[slot]))
                  for slot in range(n)]
         try:
             return list(await asyncio.gather(*tasks, return_exceptions=True))
@@ -811,10 +834,11 @@ class ImageEngine:
         call: Callable[..., Awaitable[list[bytes]]],
         limiter: Any,
         progress: ProgressHook | None,
+        charge: Charge,
     ) -> list[bytes]:
         gate = _StartedSlot(limiter, slot, progress)
         try:
-            images = await call(limiter=gate)
+            images = await call(limiter=gate, charge=charge)
         except ModelNotFoundError:
             raise  # the next candidate model may serve this image: not finished yet
         except Exception:
