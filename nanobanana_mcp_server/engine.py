@@ -1,6 +1,6 @@
 """ImageEngine: the one generation core (design T4).
 
-``generate()``, ``edit()`` and ``upscale()`` send ``n`` requests to Gemini concurrently, keep
+``generate()``, ``edit()``, ``upscale()`` and ``layer()`` send ``n`` requests to Gemini concurrently, keep
 the results in request order, write each image (``output_path`` or
 ``IMAGE_OUTPUT_DIR``) and give it a handle in the store. A failed request does
 not discard the others; only when every request fails is the first error
@@ -35,8 +35,9 @@ from .core.exceptions import (
     ModelUnavailableError,
     ValidationError,
 )
+from .layers import LAYER_TIMEOUT_SECONDS, layer_fields, layer_prompt
 from .models import ModelStatusBook
-from .store import PathEscapeError, extension_for_mime
+from .store import SVG_MIME, PathEscapeError, extension_for_mime, is_svg
 from .utils.image_utils import thumbnail_bytes, validate_image_format
 from .utils.validation_utils import resolve_output_path, validate_aspect_ratio_string
 
@@ -147,9 +148,9 @@ class InputImage:
 
 @dataclass
 class EngineImage:
-    """One result image: the preview block for the response and its metadata."""
+    """One result image: the preview block for the response (None for an SVG) and its metadata."""
 
-    preview: MCPImage
+    preview: MCPImage | None
     metadata: dict[str, Any]
 
 
@@ -171,7 +172,7 @@ class EngineResult:
 
     @property
     def previews(self) -> list[MCPImage]:
-        return [img.preview for img in self.images]
+        return [img.preview for img in self.images if img.preview is not None]
 
     @property
     def metadata(self) -> list[dict[str, Any]]:
@@ -236,6 +237,7 @@ class _Plan:
     grounding: bool
     base_meta: dict[str, Any]
     image_search: bool = False
+    layers: str | None = None  # "svg" | "png": what ``layer()`` asked for
 
 
 def enhance_prompt_for_pro(prompt: str, resolution: str | None, negative_prompt: str | None) -> str:
@@ -563,6 +565,97 @@ class ImageEngine:
             progress=progress,
         )
 
+    async def layer(
+        self,
+        *,
+        tier: ModelTier | str,
+        fmt: str,
+        resolution: str,
+        prompt: str | None = None,
+        source: InputImage | None = None,
+        aspect_ratio: str | None = None,
+        output_path: str | None = None,
+        handle_params: dict[str, Any] | None = None,
+        parent_ids: Sequence[str] = (),
+        progress: ProgressHook | None = None,
+    ) -> EngineResult:
+        """One picture as layers: ``fmt`` ``svg`` (one SVG and its PNG preview) or ``png``.
+
+        ``svg`` starts from ``prompt``, ``source`` or both; ``png`` separates ``source``, and
+        ``prompt`` names the subjects. Each image's ``result_fields`` say what it is
+        (``layers.layer_fields``); the SVG comes first, PNG layers back to front. What is
+        missing is in ``warnings``; only an answer without any image raises.
+        """
+        target = self._target(tier)
+        if target.family != "nb3":
+            raise ValidationError(
+                f"Tier {target.tier!r} (family {target.family!r}) cannot make layers")
+        config: dict[str, Any] = {"resolution": resolution}
+        if fmt == "svg":
+            config["svg_layers"] = True
+            if aspect_ratio:
+                validate_aspect_ratio_string(aspect_ratio, allow_extreme=True)
+        else:
+            config["thinking_level"] = "high"
+            if source is None or aspect_ratio:
+                raise ValidationError("PNG layers need a source image and take no aspect_ratio")
+        text = layer_prompt(fmt, prompt, has_image=source is not None)
+        plan = _Plan(
+            contents=[*([source.to_part()] if source is not None else []), text],
+            config=config,
+            aspect_ratio=aspect_ratio,
+            system_instruction=None,
+            grounding=False,
+            base_meta={
+                "model": target.chain[0],
+                "model_tier": target.tier,
+                "type": "generation" if source is None else "edit",
+                "operation": "layer",
+                "resolution": resolution,
+                "synthid_watermark": True,
+                "parent_ids": list(parent_ids),
+            },
+            layers=fmt,
+        )
+        result = await self._run(
+            "image_layering",
+            target,
+            1,
+            plan,
+            output_path=output_path,
+            kind="generated" if source is None else "edited",
+            prompt=prompt,
+            handle_params=handle_params,
+            name_for=lambda _i, j, digest, ts: f"{fmt}_layers_{target.tier}_{ts}_{j}_{digest}",
+            progress=progress,
+        )
+        if result.errors:  # parts of the one response, not failed requests
+            result.warnings.append(
+                f"{len(result.errors)} of the images Gemini returned could not be read and "
+                "were left out.")
+            result.errors.clear()
+        roles = [meta["result_fields"]["role"] for meta in result.metadata]
+        if fmt == "svg":
+            result.images.sort(key=lambda image: image.metadata["result_fields"]["role"] != "svg")
+            if "svg" not in roles:
+                result.warnings.append(
+                    "Gemini returned no SVG, only the flattened PNG preview. There are no "
+                    "layers in this result; Google may have charged for them.")
+            elif "preview" not in roles:
+                result.warnings.append(
+                    "Gemini returned the SVG without its PNG preview, so there is no thumbnail "
+                    "and the size is unknown.")
+        else:
+            if len(roles) == 1:
+                result.warnings.append(
+                    "Gemini returned a single image: the picture was not separated. Name the "
+                    "subjects to separate in prompt.")
+            empty = [str(meta["result_fields"]["layer"]) for meta in result.metadata
+                     if meta["result_fields"]["alpha_box"] is None]
+            if empty:
+                result.warnings.append(f"Layer {', '.join(empty)} is fully transparent.")
+        return result
+
     # --- shared pipeline -------------------------------------------------------------
 
     async def _run(
@@ -619,6 +712,7 @@ class ImageEngine:
                 prompt,
                 handle_params,
                 name_for,
+                plan.layers,
             )
             result.errors.extend(decode_errors)
             if not result.images:
@@ -659,6 +753,7 @@ class ImageEngine:
                 system_instruction=plan.system_instruction,
                 enable_grounding=plan.grounding,
                 image_search=plan.image_search,
+                min_timeout=LAYER_TIMEOUT_SECONDS if plan.layers else 0.0,
                 model=None if target.legacy else model_id,
             )
             outcomes = await self._request_all(n, call, limiter=limiter, progress=progress)
@@ -736,6 +831,7 @@ class ImageEngine:
         prompt: str | None,
         handle_params: dict[str, Any] | None,
         name_for: Callable[[int, int, str, str], str],
+        layers: str | None = None,
     ) -> tuple[list[EngineImage], list[Exception]]:
         """Write every image in request order; derived ``output_path`` names use that order.
 
@@ -747,21 +843,31 @@ class ImageEngine:
         bytes: Gemini does not promise a format. A file name given in
         ``output_path`` is used as the caller wrote it; ``_run`` warns when its
         extension does not match the bytes.
+
+        With ``layers`` each image also gets its ``result_fields``, which its handle keeps.
+        An SVG comes after its PNG preview: it takes the preview's size and remembers its
+        handle, from which its thumbnail is made.
         """
-        decoded: list[tuple[int, int, bytes, tuple[int, int], str]] = []
+        decoded: list[tuple[int, int, bytes, tuple[int, int] | None, str]] = []
         errors: list[Exception] = []
         for response_index, blobs in successes:
             for image_index, data in enumerate(blobs, start=1):
                 try:
-                    size, mime = _probe_bytes(data)
+                    if layers == "svg" and is_svg(data):
+                        decoded.append((response_index, image_index, data, None, SVG_MIME))
+                        continue
+                    dims, mime = _probe_bytes(data)
                 except ImageProcessingError as e:
                     logger.error(f"Response {response_index} image {image_index}: {e}")
                     errors.append(e)
                     continue
-                decoded.append((response_index, image_index, data, size, mime))
+                decoded.append((response_index, image_index, data, dims, mime))
 
         images: list[EngineImage] = []
-        for overall, (response_index, image_index, data, size, mime) in enumerate(decoded, start=1):
+        preview: dict[str, Any] = {}
+        for overall, (response_index, image_index, data, probed, mime) in enumerate(
+                decoded, start=1):
+            size = probed
             meta = dict(base_meta)
             meta.update({"response_index": response_index, "image_index": image_index})
             if meta.get("type") == "edit":
@@ -769,6 +875,17 @@ class ImageEngine:
                 meta["result_mime_type"] = mime
             else:
                 meta["mime_type"] = mime
+            params = handle_params
+            if layers:
+                svg = mime == SVG_MIME
+                fields = layer_fields(layers, image_index - 1, data, svg=svg)
+                meta["result_fields"] = fields
+                params = {**(handle_params or {}),
+                          **{k: v for k, v in fields.items() if v is not None}}
+                if svg and preview:
+                    size = (preview["width"], preview["height"])
+                    if preview["image_id"]:
+                        params["preview_id"] = preview["image_id"]
             ts = datetime.now(tz=UTC).strftime("%Y%m%d_%H%M%S")
             digest = hashlib.md5(data, usedforsecurity=False).hexdigest()[:8]
             # A random suffix: two calls in the same second returning the same bytes
@@ -787,9 +904,11 @@ class ImageEngine:
                     index=overall,
                     kind=kind,
                     prompt=prompt,
-                    handle_params=handle_params,
+                    handle_params=params,
                 )
             )
+            if layers == "svg" and mime != SVG_MIME:
+                preview = images[-1].metadata
         return images, errors
 
     def _persist_one(
@@ -798,7 +917,7 @@ class ImageEngine:
         meta: dict[str, Any],
         *,
         mime: str,
-        size: tuple[int, int],
+        size: tuple[int, int] | None,
         output_path: str | None,
         default_name: str,
         index: int,
@@ -806,7 +925,7 @@ class ImageEngine:
         prompt: str | None,
         handle_params: dict[str, Any] | None,
     ) -> EngineImage:
-        width, height = size
+        width, height = size or (None, None)
         full_path = resolve_output_path(
             output_path=output_path,
             default_dir=self.output_dir,
@@ -823,8 +942,10 @@ class ImageEngine:
         # image (the caller's directory or the storage root). The tools' previews
         # come from the store's own thumbnails (``.nanobanana/thumbs/``).
         thumb_path: str | None = None
+        preview: MCPImage | None = None
         try:
-            preview = MCPImage(data=thumbnail_bytes(data, size=THUMBNAIL_SIZE), format="jpeg")
+            if mime != SVG_MIME:
+                preview = MCPImage(data=thumbnail_bytes(data, size=THUMBNAIL_SIZE), format="jpeg")
         except (ImageProcessingError, OSError) as e:
             logger.warning(f"Thumbnail creation failed, using full image: {e}")
             preview = MCPImage(data=data, format=mime.partition("/")[2])
@@ -844,6 +965,7 @@ class ImageEngine:
             full_path, data, user_owned=bool(output_path), kind=kind, prompt=prompt,
             params=handle_params, model_id=meta.get("model"),
             parent_ids=list(meta.get("parent_ids") or []),
+            mime=mime, size=size,
         )
         logger.info(f"Saved image to {full_path} ({len(data)} bytes, {width}x{height})")
         return EngineImage(preview=preview, metadata=meta)
@@ -859,6 +981,8 @@ class ImageEngine:
         params: dict[str, Any] | None,
         model_id: str | None,
         parent_ids: list[str] | None = None,
+        mime: str | None = None,
+        size: tuple[int, int] | None = None,
     ) -> tuple[str | None, str | None]:
         """Handle for a written image (design 4.3/6.5; behaviour from 0.6 T3).
 
@@ -867,28 +991,37 @@ class ImageEngine:
         caller (design 4.4): the store keeps its own copy, and the caller's file
         never gets a row, so it is never expired or deleted. Without a store, or
         if storing fails, the handle is None and the call still succeeds.
+        ``mime`` and ``size`` matter for an SVG only: the store reads them off other images.
         """
         store = self.store
         if store is None:
             return None, None
+        svg: dict[str, Any] = {}
+        if mime == SVG_MIME:
+            svg = {"mime_type": mime, "size": size}
         try:
             rec = None
             if not user_owned:
                 try:
                     rec = store.register_file(
                         full_path, kind=kind, prompt=prompt, params=params, model_id=model_id,
-                        parent_ids=parent_ids,
+                        parent_ids=parent_ids, **svg,
                     )
                 except PathEscapeError:
                     rec = None  # written outside the root: keep a managed copy instead
             if rec is None:
                 rec = store.store_bytes(
                     data, kind=kind, prompt=prompt, params=params, model_id=model_id,
-                    parent_ids=parent_ids,
+                    parent_ids=parent_ids, **svg,
                 )
         except Exception as e:
             logger.warning(f"Could not assign an image handle: {e}")
             return None, None
+        if svg:  # now: the preview it is made from may be deleted later
+            try:
+                store.read_thumbnail(rec.image_id)
+            except Exception as e:
+                logger.warning(f"Could not make the thumbnail of {rec.image_id}: {e}")
         return rec.image_id, rec.uri
 
     # --- helpers -----------------------------------------------------------------------

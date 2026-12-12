@@ -5,7 +5,7 @@ description: Generate and edit images with the nanobanana MCP server (Gemini ima
 
 # nanobanana-images
 
-The nanobanana MCP server wraps Google's Gemini image models in six tools. This
+The nanobanana MCP server wraps Google's Gemini image models in seven tools. This
 Skill says which tool to call, which arguments matter, and what to do with each
 result and error. Prompt-writing advice is in
 [references/prompting.md](references/prompting.md); multi-step flows (iterative
@@ -19,6 +19,7 @@ edits, compositing, style transfer, posters with text) are in
 | `generate_image` | Create new images from a text prompt, optionally guided by reference images |
 | `edit_image` | Change one existing image by instruction; always returns new images, the original is untouched |
 | `upscale_image` | Enlarge one existing image to 2K, 4K or 8K without changing it; no prompt |
+| `layer_image` | Make a layered SVG with editable text, or split one image into transparent PNG layers |
 | `list_images` | Find handles of images made earlier (newest first) |
 | `delete_images` | Remove stored images; dry run unless told otherwise |
 | `list_models` | See the tiers, their capabilities and the price per image |
@@ -134,6 +135,30 @@ upscale_image(image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", resolution="4k")
 - It always runs on `nb3` and costs that tier's price for the resolution; the booked
   cost is lower when the result comes back smaller.
 
+## Layers
+
+```
+layer_image(format="svg", prompt="A poster for a tea shop: a steaming cup on the left, the title \"SPRING HARVEST\" at the top, \"Open daily 9-18\" at the bottom", aspect_ratio="3:4")
+layer_image(format="png", image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", prompt="the cup, the book and the plant")
+```
+
+- `svg` is for posters, banners and infographics whose text the user wants to edit
+  afterwards. It takes a `prompt`, an `image` to convert (not a GIF), or both. `png` is
+  for photos and scenes: it returns the background without the subjects, then one
+  transparent PNG per subject. Name the subjects in `prompt`.
+- Always on `nb3`, at `1k` (default) or `2k`. There is no mask, search or `background` option.
+- An SVG call returns two handles: the SVG (`images[].role` is `svg`) and a flat PNG
+  (`preview`). Look at the PNG; give the user the SVG's `path` or `uri`. The SVG itself is
+  never in the result, and no tool takes it as a source: pass the PNG's handle instead.
+- Tell the user that opening the SVG loads its fonts from Google Fonts.
+- For PNG layers only the order is certain: `images[].layer` 0 is the back. Their number
+  varies, and a layer can sit elsewhere or have another scale than in the original. Compare
+  `images[].alpha_box` (the visible rectangle) and look at the layers before you stack them;
+  do not promise the user that they rebuild the picture.
+- Read `warnings`: a missing SVG or preview, a single layer (nothing was separated) or an
+  empty layer is reported there, not as an error.
+- `output_path` must be a directory, such as `"~/projects/shop/layers/"`.
+
 ## Choosing a tier and resolution
 
 `list_models` is authoritative for the deployment you are talking to. The bundled
@@ -183,13 +208,16 @@ The server estimates each call's cost (price × images) before calling Gemini.
   then retry.
 - Search queries (`enable_grounding`, `enable_image_search`) are billed by Google on
   top and are in no estimate or limit. Tell the user when you turn them on.
+- `layer_image` is estimated at 8 images because the model decides how many it makes:
+  about $0.39 at `1k`, $0.53 at `2k` (which asks for confirmation by default). The booked
+  cost follows the real token counts. It is usually lower and can be higher.
 - `cost.estimated_usd` in each result is what the call booked;
   `cost.budget_remaining_usd` is what is left of the tightest daily limit.
 
 ## Long calls
 
 Calls with `n` above 1, `2k`, `4k` or `8k`, the `pro` tier or `thinking_level="high"`,
-and every `upscale_image` call, take tens of seconds. Clients that support MCP Tasks get them as a task and poll;
+and every `upscale_image` and `layer_image` call, take tens of seconds (layers up to minutes). Clients that support MCP Tasks get them as a task and poll;
 others wait for the result while progress notifications arrive. Either way, wait
 for the result and do not send the same call again while one is running: a
 repeated call is generated and paid for again.
@@ -252,7 +280,7 @@ A failed call returns `isError` with a JSON body
 
 | Code | What to do |
 |---|---|
-| `invalid_argument` | Fix the argument named in the message; do not retry unchanged |
+| `invalid_argument` | Fix the argument named in the message; do not retry unchanged. If the source is an SVG, the message names the PNG preview to use |
 | `unsupported_combination` | Switch to a tier named in the message, or drop the option |
 | `image_not_found` | Wrong or deleted handle, or a missing file: call `list_images` and pick a valid one |
 | `image_expired` | The retention period ended: regenerate, or use another handle |

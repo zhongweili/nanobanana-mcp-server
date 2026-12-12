@@ -61,6 +61,25 @@ upscale_image(image="img_2B8D4F6H8J0K2M4N6P8Q0R2S4T", resolution="8k", output_pa
 
 If the first result came back at about 1024x1024, run `2k` on it once more before `8k`.
 
+## A design the user will keep editing
+
+```
+layer_image(format="svg", prompt="A square announcement card: cream background, a hand-drawn teapot in the centre, the title \"SPRING HARVEST\" above it, \"From 3 April\" below it", aspect_ratio="1:1", output_path="~/projects/shop/card/")
+```
+
+Check the spelling on the PNG preview, then hand over the SVG file: its text stays text in
+a vector editor. To turn an existing picture into one, pass it as `image`. Wording and
+colours are quicker to change in the SVG than with another call.
+
+## Take a scene apart
+
+```
+layer_image(format="png", image="img_7K3M9Q2XVB4NH8TR6WDJ5YCE1A", prompt="the cup, the apple and the book", resolution="2k")
+```
+
+Show the user each layer before you build on it. For one subject only, `edit_image` on `nb3`
+with `background="transparent"` is cheaper.
+
 ## Put an object into a scene
 
 ```

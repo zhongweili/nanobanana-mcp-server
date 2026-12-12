@@ -20,7 +20,14 @@ from pydantic import Field
 from ..core.exceptions import ToolCallError
 from ..services import services_from
 from ..sources import LOCAL
-from ..store import LOCAL_OWNER, PathEscapeError, format_ts, is_valid_image_id, parse_ts
+from ..store import (
+    LOCAL_OWNER,
+    SVG_MIME,
+    PathEscapeError,
+    format_ts,
+    is_valid_image_id,
+    parse_ts,
+)
 from .image_common import client_reads_resource_links, error_for
 
 if TYPE_CHECKING:
@@ -81,8 +88,9 @@ def describe(local: bool) -> str:
     return (
         "List the image_id handles this server keeps, newest first, with the total count "
         f"and bytes stored. Each entry has its kind (generated, edited, imported){where}; "
-        "pass a handle to edit_image or reference_images, or to delete_images. Use "
-        "next_cursor to page."
+        "pass a handle to edit_image or reference_images, or to delete_images. An entry whose "
+        "mime_type is image/svg+xml (from layer_image) can be read or deleted but is not "
+        "accepted as a source image. Use next_cursor to page."
     )
 
 
@@ -184,7 +192,7 @@ def _content(images: list[dict[str, Any]], total_count: int, total_bytes: int,
              f"Showing {len(images)}, newest first."]
     for obj in images:
         line = (f"{obj['image_id']} {obj['kind']} {obj.get('width')}x{obj.get('height')} "
-                f"{obj['created_at']}")
+                f"{obj['created_at']}{' SVG' if obj['mime_type'] == SVG_MIME else ''}")
         if not resource_links:
             line += f" {obj['uri']}"
         if local and obj.get("path"):

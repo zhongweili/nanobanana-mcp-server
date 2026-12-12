@@ -18,6 +18,7 @@ mcp-name: io.github.zhongweili/nanobanana-mcp-server
 | `generate_image` | Text to image, optionally guided by reference images (up to 3; 14 on `nb3`) |
 | `edit_image` | Change one image by instruction, optionally with reference images (up to 2; 13 on `nb3`) or only inside a mask (`nb3`); always produces a new image |
 | `upscale_image` | Enlarge one image to 2K, 4K or 8K with Nano Banana 3; takes no prompt and always produces a new image |
+| `layer_image` | Make a picture as layers with Nano Banana 3: one layered SVG with editable text, or an image split into a background and transparent PNG layers |
 | `list_images` | Page through stored images, newest first, with total count and bytes |
 | `delete_images` | Delete stored images by handle or age; dry run by default |
 | `list_models` | Model tiers, the model ID each will use, capabilities, availability and price per image |
@@ -141,6 +142,8 @@ edit_image(image="img_7K3M…", instruction="Add a red scarf to the fox; keep ev
 generate_image(prompt="…", reference_images=["img_7K3M…", "/Users/me/ref.png"], output_path="~/proj/assets/")
 edit_image(image="img_7K3M…", mask="~/proj/mask.png", instruction="Replace the sky with a sunset", model_tier="nb3")
 upscale_image(image="img_7K3M…", resolution="4k")
+layer_image(format="svg", prompt="A tea shop poster that says 'SPRING HARVEST'", aspect_ratio="3:4")
+layer_image(format="png", image="img_7K3M…", prompt="the fox and the nearest birch")
 list_images(kind="edited")
 delete_images(older_than_days=30)                 # dry run: reports what would go
 delete_images(older_than_days=30, dry_run=false)  # deletes
@@ -152,6 +155,8 @@ delete_images(older_than_days=30, dry_run=false)  # deletes
 
 `upscale_image` takes `image` (required), `resolution` (`2k` | `4k` | `8k`, default `2k`), `preview`, `approved_cost_usd` and `output_path`. It always uses `nb3`.
 
+`layer_image` takes `format` (`svg` | `png`, required), `image` (required for `png`), `prompt` (`svg` needs `prompt`, `image` or both), `resolution` (`1k` | `2k`, default `1k`), `aspect_ratio` (`svg` only), `preview`, `approved_cost_usd` and `output_path` (a directory). It always uses `nb3`. See [Layers](#layers).
+
 **Nano Banana 3 options.** These follow Google's documentation as read on 2026-12-12. Each kind of request was also tried once or twice on the live Developer API that day, outside this server.
 
 - `background="transparent"` asks for a PNG with an alpha channel, `opaque` for a solid background; with `auto` nothing is sent and the model decides. The image is stored as Gemini returned it; thumbnails, which are JPEG, show transparent areas as white.
@@ -161,7 +166,25 @@ delete_images(older_than_days=30, dry_run=false)  # deletes
 - `upscale_image` enlarges an image without a prompt. The image needs a short side of at least 16 pixels, a long side of at most 16384, at most 8192×8192 pixels of area and a ratio between 1:8 and 8:1. It must not already be larger than the target (2048×2048, 4096×4096 or 8192×8192 pixels of area), because Google would shrink it. `8k` needs more than 2048×1024 pixels or a side of at least 4096: upscale a smaller image to `2k` first, then that result to `8k`. **The result can be smaller than the target**: 512×512 asked to `2k` came back as 1024×1024. `images[].width` and `height` are the real size. Upscaled images have kind `edited`. Whether the transparency of a PNG survives an upscale has not been tried.
 - `enable_image_search=true` (also on `nb2`) lets the model find web images with Google Image Search and use them as visual context. It cannot be used to search for people. It works alone or together with `enable_grounding`, which stays web search only. When the model searched, the result has a `search` list with the queries, the source pages and Google's search suggestions (HTML). **Google's terms require showing the source links and the suggestions together with the image**; the server returns them once and does not store them. Google bills the searches separately (see [Spend guard](#spend-guard)).
 
-**Sources** (`image`, `mask`, `reference_images`): an `image_id`; on a local server an absolute or `~` path inside the allowed directories (`NANOBANANA_ALLOWED_DIRS`; by default your home directory, the server's working directory, the temp directory and `IMAGE_OUTPUT_DIR`; dot-directories directly under home are excluded; relative paths and `..` are rejected); an `https://` URL only with `NANOBANANA_ALLOW_HTTPS_SOURCES=true` (no redirects, no private or loopback addresses). Sources must be PNG, JPEG, WebP or GIF, at most 50 MB and 50 megapixels (67.1 megapixels for `upscale_image`); more is `input_too_large`. The limits are the same for a handle and a file, so an 8K result (about 67 megapixels) cannot be edited or used as a reference, whichever way it is passed.
+### Layers
+
+`layer_image` gives a picture as separate parts. It follows Google's documentation as read on 2026-12-12, and each format was tried once or twice on the live Developer API that day, outside this server.
+
+**`format="svg"`** draws a layered SVG from `prompt`, converts `image` (PNG, JPEG or WebP, not GIF), or both.
+
+- A call returns two images with a handle each: the SVG (`images[].role` is `svg`, `mime_type` `image/svg+xml`) and a flattened PNG (`preview`). If Gemini leaves one of them out, the call succeeds with the other and `warnings` says which is missing; if both are missing it is an `upstream_error` and nothing is charged.
+- The SVG is never put in the tool result, whatever `preview` says. Read it from its resource `nanobanana://images/{image_id}` or, on a local server, from `images[].path`. Its thumbnail and its `width` and `height` are those of the PNG preview; without a preview it has none of them.
+- **Showing the SVG contacts Google Fonts.** Its text uses web fonts that the file imports from `fonts.googleapis.com`, so whoever opens it makes a request to Google, and offline the text falls back to another font. The server stores the file as Gemini returned it: treat it like any SVG from outside before you embed it in a web page.
+- The SVG is listed and deleted like any image. Deleting it keeps the PNG preview, and the other way round. No tool takes an SVG as a source: that is `invalid_argument`, and the message names the PNG preview to use instead.
+
+**`format="png"`** splits `image` into a background with the subjects removed and one transparent PNG per subject. Name the subjects in `prompt`.
+
+- `images[].layer` counts from 0, the back. **The order is all that is promised.** The number of layers is up to the model, and a layer can be moved or resized against the original, so stacking them does not always rebuild the picture.
+- `images[].alpha_box` is the rectangle (`x`, `y`, `width`, `height` in pixels) that holds everything not fully transparent. It is the whole canvas for an opaque layer and null for an empty one, which also gives a warning. The background can be a JPEG.
+
+`mask`, search, `background`, `custom_size`, `4k` and `8k` do not exist here. `output_path` must be a directory (an existing one, or a value ending in `/`) because a call writes several files; `.svg` is still not an accepted file name for any tool. A call gets at least 300 seconds. [Spend guard](#spend-guard) explains the estimate.
+
+**Sources** (`image`, `mask`, `reference_images`): an `image_id`; on a local server an absolute or `~` path inside the allowed directories (`NANOBANANA_ALLOWED_DIRS`; by default your home directory, the server's working directory, the temp directory and `IMAGE_OUTPUT_DIR`; dot-directories directly under home are excluded; relative paths and `..` are rejected); an `https://` URL only with `NANOBANANA_ALLOW_HTTPS_SOURCES=true` (no redirects, no private or loopback addresses). Sources must be PNG, JPEG, WebP or GIF, at most 50 MB and 50 megapixels (67.1 megapixels for `upscale_image`); more is `input_too_large`. An SVG is not a source. The limits are the same for a handle and a file, so an 8K result (about 67 megapixels) cannot be edited or used as a reference, whichever way it is passed.
 
 **Previews**: `thumbnail` inlines a 512px JPEG per image (the default, also via `NANOBANANA_PREVIEW`), `full` the original (falls back to thumbnails above 8 MB in total or for an image above 50 megapixels, with a warning), `none` nothing.
 
@@ -179,9 +202,9 @@ Everything lives under `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`):
   .nanobanana/thumbs/img_….jpg                # 512px thumbnails
 ```
 
-- The server names files by what Gemini returned (`.png`, `.jpg` or `.webp`), and `images[].mime_type` says the same. A file name you give in `output_path` is kept as written, without conversion; if its extension does not match the image, the result's `warnings` says so.
+- The server names files by what Gemini returned (`.png`, `.jpg`, `.webp`, or `.svg` from `layer_image`), and `images[].mime_type` says the same. A file name you give in `output_path` is kept as written, without conversion; if its extension does not match the image, the result's `warnings` says so.
 - Each result's `images[].path` is the stored file; `images[].output_file` is the extra copy written to `output_path`.
-- **`output_path`** (local only) must be absolute or start with `~`, end in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` (or in `/` for a directory), and be inside the allowed directories. Existing files are never overwritten; a numbered name is used instead.
+- **`output_path`** (local only) must be absolute or start with `~`, end in `.png`, `.jpg`, `.jpeg`, `.webp` or `.gif` (or in `/` for a directory; `layer_image` takes only a directory), and be inside the allowed directories. Existing files are never overwritten; a numbered name is used instead.
 - **Stored copies accumulate.** With `output_path` the server still keeps its own copy in `IMAGE_OUTPUT_DIR` (the handle points at it), so every image takes space twice, and by default nothing expires. Set `NANOBANANA_RETENTION_DAYS` (for example `30`) to delete generated and edited images, their stored copies and handles after that many days (checked at startup and hourly), or remove them with `delete_images`. Files written to `output_path` are never deleted by the server, and imported sources never expire.
 - `delete_images` removes handles and the files the server wrote for them. Files from 0.4.x and copies at `output_path` keep their files; only the handle goes.
 - **Upgrading from 0.4/0.5:** on first start the server gives every image it still finds from the 0.4 records (`images.db`, `temp_images/image_registry.json` inside `IMAGE_OUTPUT_DIR`) a handle of kind `imported`. Files are not moved or deleted.
@@ -198,7 +221,7 @@ Everything lives under `IMAGE_OUTPUT_DIR` (default `~/nanobanana-images`):
 - `model_tier="auto"` means the default tier (`nb2`, or `NANOBANANA_MODEL`). It **never** switches to Pro by itself; the keyword-based upgrade of 0.4.x is gone.
 - `nb3` is opt-in: ask for `model_tier="nb3"` or set `NANOBANANA_MODEL=nb3`. It is the only tier with `8k` (about 67 megapixels and tens of megabytes, so `preview="full"` falls back to thumbnails and `edit_image` does not take an 8K image: edit first, then `upscale_image`). Its thinking levels are Google's MINIMAL, MEDIUM and HIGH: `thinking_level="low"` is sent as MINIMAL, `high` as HIGH, and leaving it empty uses the model's default (MEDIUM). Google lists no free tier for it. On Vertex AI it is served only on the `global` endpoint, so the server always uses `global` for this tier, whatever `GCP_REGION` says. Transparent PNGs it returns are stored as they are, alpha included.
 - Each tier has a chain of candidate model IDs (bundled `models.toml`, checked against Google's model and pricing pages on 2026-12-01; `nb3` on 2026-12-08). If Gemini answers "model not found", the server marks that ID unavailable for an hour and falls back to the next candidate, and the result says so in `model.fallback_from` and `warnings`. No network call happens at startup.
-- Override per tier with `NANOBANANA_NB2_MODEL`, `NANOBANANA_NB3_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` (a single ID, no fallback), or merge your own TOML with `NANOBANANA_MODELS_FILE` (same layout; may add tiers, change candidates, prices, `supports` and `max_reference_images`; if you change `price_usd` of `nb3`, change its `token_price_usd` too, which `upscale_image` settles with). Capabilities a new tier does not list are off, and its `max_reference_images` is 3.
+- Override per tier with `NANOBANANA_NB2_MODEL`, `NANOBANANA_NB3_MODEL`, `NANOBANANA_PRO_MODEL`, `NANOBANANA_FLASH_MODEL` (a single ID, no fallback), or merge your own TOML with `NANOBANANA_MODELS_FILE` (same layout; may add tiers, change candidates, prices, `supports` and `max_reference_images`; if you change `price_usd` of `nb3`, change its `token_price_usd` too, which `upscale_image` and `layer_image` settle with). Capabilities a new tier does not list are off, and its `max_reference_images` is 3.
 - `list_models` shows the live state; `list_models(refresh=true)` probes Gemini with free metadata calls and lists image models no tier uses yet (`discovered_unmapped`).
 
 Prices are estimates for the Gemini Developer API paid tier. They drive the spend guard, not Google's bill: set a budget alert in Google Cloud as well.
@@ -233,11 +256,13 @@ Nothing is sent to Gemini before the answer. A declined confirmation is `spend_d
 
 **Upscaling is settled by tokens.** `upscale_image` is estimated at the price of the requested resolution plus $0.0017 for the input image. After the call the server books what the token counts in Gemini's answer cost, which is less when the result is smaller than requested; without token counts the estimate stands.
 
+**Layers are estimated high and settled by tokens.** Each layer is billed as an image and their number is not known beforehand, so `layer_image` is estimated at 8 images plus 16,000 text and thinking tokens ($0.12) and the input: about $0.39 at `1k` and $0.53 at `2k`, which is above the default confirmation threshold. Afterwards the server books what the token counts cost; calls we tried at `1k` came to $0.14 to $0.17. **The booked cost can be higher than the estimate** when the model makes many layers; it is then booked in full, even past a limit, and the next call is refused. If Gemini reports no breakdown by kind, all output counts at the image price. For an SVG only embedded images cost image tokens.
+
 Each result's `cost` block reports `estimated_usd` (what was booked), `confirmed`, and `budget_remaining_usd` (what is left of the tightest daily limit).
 
 ## Long calls: MCP Tasks and progress
 
-Calls predicted to be slow (`n` > 1, `2k`, `4k` or `8k`, a `custom_size` above 1024×1024 pixels of area, the `pro` tier, or `thinking_level="high"`; every `upscale_image` call) can run as [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) so a dropped connection does not lose (or re-bill) a generation. This needs the optional extra:
+Calls predicted to be slow (`n` > 1, `2k`, `4k` or `8k`, a `custom_size` above 1024×1024 pixels of area, the `pro` tier, or `thinking_level="high"`; every `upscale_image` and `layer_image` call) can run as [MCP Tasks](https://modelcontextprotocol.io/extensions/tasks/overview) so a dropped connection does not lose (or re-bill) a generation. This needs the optional extra:
 
 ```bash
 uvx --from 'nanobanana-mcp-server[tasks]@latest' nanobanana-mcp-server

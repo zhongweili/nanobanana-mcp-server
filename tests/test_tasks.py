@@ -380,6 +380,8 @@ async def test_fast_calls_stay_inline(
     ("edit_image", {"model_tier": "pro"}),
     ("upscale_image", {}),  # always slow, whatever the arguments
     ("upscale_image", {"resolution": "4k"}),
+    ("layer_image", {"format": "png"}),
+    ("layer_image", {"format": "svg"}),
 ])
 async def test_slow_calls_become_tasks(
     tmp_path: Path, store: ImageStore, models: FakeModels, created: list[str],

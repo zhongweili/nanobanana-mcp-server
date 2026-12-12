@@ -263,6 +263,7 @@ def _quote(tool: str, spec: TierSpec, resolution: str | None, n: int, estimated:
     noun = "image" if n == 1 else "images"
     res = size or (resolution or "1k").upper()
     what = {"generate_image": f"Generate {n} {res} {noun}",
+            "layer_image": f"Make a layered picture at {res}",
             "upscale_image": f"Upscale {n} {noun} to {res}"}.get(tool, f"Edit into {n} {res} {noun}")
     message = f"{what} with {spec.display_name}: estimated cost about ${estimated:.2f}."
     if note:

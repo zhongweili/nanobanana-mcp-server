@@ -131,7 +131,7 @@
       "NANOBANANA_RATE_LIMIT_PER_MINUTE": {
         "required": false,
         "default": "10",
-        "description": "generate_image/edit_image/upscale_image calls per caller per minute; 0 turns it off"
+        "description": "generate_image/edit_image/upscale_image/layer_image calls per caller per minute; 0 turns it off"
       },
       "NANOBANANA_BUDGET_TZ": {
         "required": false,
@@ -140,7 +140,7 @@
       "NANOBANANA_TASKS": {
         "required": false,
         "default": "auto",
-        "description": "auto runs slow generate_image/edit_image/upscale_image calls as MCP Tasks when the [tasks] extra is installed; off never does"
+        "description": "auto runs slow generate_image/edit_image/upscale_image/layer_image calls as MCP Tasks when the [tasks] extra is installed; off never does"
       },
       "NANOBANANA_COMPAT": {
         "required": false,

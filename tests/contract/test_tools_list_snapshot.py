@@ -52,8 +52,8 @@ async def test_tools_list_is_sorted_by_name(app_server: FastMCP) -> None:
     names = [tool["name"] for tool in raw["tools"]]
     assert names == sorted(names)
     assert names == [
-        "delete_images", "edit_image", "generate_image", "list_images", "list_models",
-        "upscale_image",
+        "delete_images", "edit_image", "generate_image", "layer_image", "list_images",
+        "list_models", "upscale_image",
     ]
 
 

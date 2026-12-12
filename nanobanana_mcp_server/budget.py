@@ -11,7 +11,7 @@
   in ``NANOBANANA_BUDGET_TZ`` (an IANA name such as ``Asia/Shanghai`` or
   ``UTC``); unset, the server machine's local time zone. Ledger rows store UTC.
 * **Rate limit**: at most ``NANOBANANA_RATE_LIMIT_PER_MINUTE`` generation calls
-  (``generate_image``/``edit_image``/``upscale_image``) per caller in any 60 seconds, enforced by
+  (``GENERATION_TOOLS``) per caller in any 60 seconds, enforced by
   ``GenerationRateLimit``, a FastMCP middleware keeping its own sliding window
   per caller (a ``deque`` of call times on an injectable clock, in process
   memory). It answers with the design 3.8 tool error ``rate_limited``.
@@ -60,8 +60,15 @@ logger = logging.getLogger(__name__)
 
 EPSILON: Final = 1e-9
 FIRST_WARNING_FRACTION: Final = 0.8  # design 5.3: the first crossing of 80 % of a daily cap
-GENERATION_TOOLS: Final = frozenset({"generate_image", "edit_image", "upscale_image"})
-UPSCALE_INPUT_TOKENS: Final = 1120  # per image, whatever its size (Google's upscale page)
+GENERATION_TOOLS: Final = frozenset(
+    {"generate_image", "edit_image", "layer_image", "upscale_image"})
+# Input tokens per image on Nano Banana 3, whatever its size (a 256x256 one too: T-P11-020).
+INPUT_IMAGE_TOKENS: Final = 1120
+# A layering call is estimated at this much; what it costs is known from its token counts.
+# The probe saw 3 or 4 raster layers and up to 6,000 text and thinking tokens; Google says
+# "typically" 1 + 3 to 6 layers, and promises no number.
+LAYER_ESTIMATE_IMAGES: Final = 8
+LAYER_ESTIMATE_TEXT_TOKENS: Final = 16_000
 RATE_WINDOW_SECONDS: Final = 60
 PERIODS: Final = ("day", "month")
 SCOPES: Final = ("owner", "global")
@@ -85,7 +92,23 @@ def upscale_price(spec: TierSpec, resolution: str) -> float | None:
     price = unit_price(spec, resolution)
     if price is None or spec.token_price_usd is None:
         return price
-    return round(price + UPSCALE_INPUT_TOKENS * spec.token_price_usd["input"] / 1e6, 6)
+    return round(price + INPUT_IMAGE_TOKENS * spec.token_price_usd["input"] / 1e6, 6)
+
+
+def layer_price(spec: TierSpec, resolution: str, *, input_images: int,
+                prompt: str) -> float | None:
+    """Estimate for one layering call: 8 images, 16k text and thinking tokens, the input.
+
+    A character of ``prompt`` counts as one token, the dear end for any language."""
+    price = unit_price(spec, resolution)
+    if price is None:
+        return None
+    total = price * LAYER_ESTIMATE_IMAGES
+    if spec.token_price_usd is not None:
+        tokens = input_images * INPUT_IMAGE_TOKENS + len(prompt)
+        total += (LAYER_ESTIMATE_TEXT_TOKENS * spec.token_price_usd["text"]
+                  + tokens * spec.token_price_usd["input"]) / 1e6
+    return round(total, 6)
 
 
 def usage_cost(spec: TierSpec, usage: TokenUsage | None) -> float | None:
@@ -440,6 +463,7 @@ __all__ = [
     "SpendLimit",
     "caller_owner",
     "estimate_cost",
+    "layer_price",
     "period_start",
     "unit_price",
     "upscale_price",

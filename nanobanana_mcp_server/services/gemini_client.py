@@ -37,6 +37,7 @@ from ..core.exceptions import (
     UpstreamServerError,
     UpstreamTimeoutError,
 )
+from ..store import SVG_MIME, is_svg
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable
@@ -283,7 +284,8 @@ class GeminiClient:
         (``"1920x1080"``, instead of ``resolution`` and ``aspect_ratio``) and
         ``background`` (``transparent`` | ``opaque``); callers check that the tier
         supports them. ``{"upscale": "4k"}`` is a request of its own kind: only the task
-        and the target size (``build_upscale_config``).
+        and the target size (``build_upscale_config``). ``{"svg_layers": True}`` asks for a
+        layered SVG.
         """
         if config and config.get("upscale"):
             return self.build_upscale_config(config["upscale"])
@@ -304,6 +306,8 @@ class GeminiClient:
         background = config.get("background") if config else None
         if background:
             image_config_kwargs["background"] = gx.Background[background.upper()]
+        if config and config.get("svg_layers"):
+            image_config_kwargs["task"] = gx.ImageTask.SVG_LAYERING
         if image_config_kwargs:
             config_kwargs["image_config"] = gx.ImageConfig(**image_config_kwargs)
 
@@ -386,6 +390,7 @@ class GeminiClient:
         image_search: bool = False,
         model: str | None = None,
         limiter: AbstractAsyncContextManager[Any] | None = None,
+        min_timeout: float = 0.0,
     ) -> Any:
         """Call ``models.generate_content`` through ``client.aio``, with retries.
 
@@ -395,7 +400,9 @@ class GeminiClient:
         ``model`` replaces the configured model ID for this call (candidate
         fallback). ``limiter`` (the engine's shared semaphore) is held only while a
         request is in flight: it is released for each backoff wait and taken again
-        before the retry, so a waiting call never blocks other calls.
+        before the retry, so a waiting call never blocks other calls. ``min_timeout``
+        (seconds) is what every attempt gets at least, even when the tier's timeout or
+        what is left of ``total_timeout`` is shorter.
         """
         request_config = self.build_config(
             config,
@@ -404,15 +411,19 @@ class GeminiClient:
             enable_grounding=enable_grounding,
             image_search=image_search,
         )
+        if min_timeout > getattr(self.gemini_config, "request_timeout", 60):
+            request_config = request_config.model_copy(
+                update={"http_options": gx.HttpOptions(timeout=int(min_timeout * 1000))})
         model_id = model or self.model_name
         api_kwargs = {"model": model_id, "contents": contents, "config": request_config}
         self.logger.debug(f"Calling Gemini API: model={model_id}")
-        return await self._call_with_retry(api_kwargs, limiter)
+        return await self._call_with_retry(api_kwargs, limiter, min_timeout)
 
     async def _call_with_retry(
         self,
         api_kwargs: dict[str, Any],
         limiter: AbstractAsyncContextManager[Any] | None = None,
+        min_timeout: float = 0.0,
     ) -> Any:
         policy = self.retry_policy
         deadline: float | None = None  # starts once the first request may go out
@@ -427,12 +438,13 @@ class GeminiClient:
                     raise UpstreamTimeoutError(
                         f"Gemini call exceeded its {policy.total_timeout:g}s time limit"
                     )
+                limit = max(remaining, min_timeout)
                 try:
-                    async with asyncio.timeout(remaining):
+                    async with asyncio.timeout(limit):
                         return await self.client.aio.models.generate_content(**api_kwargs)
                 except HTTP_TIMEOUTS as e:
                     raise UpstreamTimeoutError(
-                        f"Gemini call timed out (limit {policy.total_timeout:g}s)"
+                        f"Gemini call timed out (limit {max(policy.total_timeout, min_timeout):g}s)"
                     ) from e
                 except genai_errors.APIError as e:
                     mapped = map_api_error(e, api_kwargs.get("model"))
@@ -460,10 +472,12 @@ class GeminiClient:
         image_search: bool = False,
         model: str | None = None,
         limiter: AbstractAsyncContextManager[Any] | None = None,
+        min_timeout: float = 0.0,
     ) -> ResponseImages:
         """One request; returns its image bytes or raises a ``GeminiCallError``.
 
         With ``image_search`` the result's ``search`` holds what must be shown with them.
+        With ``config["svg_layers"]`` the SVG, if there is one, comes after the PNG preview.
         """
         response = await self.generate_content(
             contents,
@@ -474,8 +488,10 @@ class GeminiClient:
             image_search=image_search,
             model=model,
             limiter=limiter,
+            min_timeout=min_timeout,
         )
-        images = ResponseImages(self.extract_images(response))
+        images = ResponseImages(
+            self.extract_images(response, svg=bool(config and config.get("svg_layers"))))
         images.usage = self.extract_usage(response)
         if image_search:
             images.search = self.extract_search(response)
@@ -527,8 +543,11 @@ class GeminiClient:
             suggestions_html=html,
         )
 
-    def extract_images(self, response: Any) -> list[bytes]:
-        """Image bytes of the first candidate.
+    def extract_images(self, response: Any, *, svg: bool = False) -> list[bytes]:
+        """Image bytes of the first candidate: raster images, then with ``svg`` the SVG.
+
+        Parts are told apart by MIME type. Thoughts, tool calls and their responses, SVG
+        that was not asked for and any other kind of data are left out.
 
         Raises ``SafetyBlockedError`` when the prompt was blocked or the candidate
         was withheld for safety, and ``NoImageReturnedError`` when the model
@@ -553,18 +572,31 @@ class GeminiClient:
             )
 
         images: list[bytes] = []
+        svgs: list[bytes] = []
         texts: list[str] = []
         content = getattr(candidate, "content", None)
         for part in getattr(content, "parts", None) or []:
+            if any(getattr(part, kind, None) for kind in ("thought", "tool_call", "tool_response")):
+                continue
             inline_data = getattr(part, "inline_data", None)
             data = getattr(inline_data, "data", None) if inline_data else None
             if data:
-                images.append(data)
+                mime = str(getattr(inline_data, "mime_type", None) or "image/png")
+                mime = mime.partition(";")[0].strip().lower()
+                if mime == SVG_MIME:
+                    if svg and is_svg(data):
+                        svgs.append(data)
+                    else:
+                        self.logger.warning("Left out an SVG part (not asked for or unreadable)")
+                elif mime.startswith("image/"):
+                    images.append(data)
+                else:
+                    self.logger.info(f"Left out a response part of type {mime}")
             text = getattr(part, "text", None)
             if isinstance(text, str) and text.strip():
                 texts.append(text.strip())
-        if images:
-            return images
+        if images or svgs:
+            return images + svgs
 
         if finish is not None and finish not in NORMAL_FINISH:
             raise NoImageReturnedError(

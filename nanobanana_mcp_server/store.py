@@ -748,6 +748,19 @@ def _probe_image(path: Path) -> tuple[str, int, int] | None:
     return mime, width, height
 
 
+SVG_MIME: Final = "image/svg+xml"
+# The root element, after an optional XML declaration, comments and doctype.
+_SVG_START_RE: Final = re.compile(
+    rb"\s*(?:<\?xml[^>]*>\s*)?(?:<!--.*?-->\s*|<!DOCTYPE[^>]*>\s*)*<(?:[A-Za-z]+:)?svg[\s/>]",
+    re.DOTALL | re.IGNORECASE,
+)
+
+
+def is_svg(data: bytes) -> bool:
+    """Whether ``data`` starts like an SVG document (which Pillow cannot open)."""
+    return _SVG_START_RE.match(data[:4096].removeprefix(b"\xef\xbb\xbf")) is not None
+
+
 _EXT_FOR_MIME: Final = {
     "image/png": ".png",
     "image/jpeg": ".jpg",
@@ -756,6 +769,7 @@ _EXT_FOR_MIME: Final = {
     "image/bmp": ".bmp",
     "image/tiff": ".tiff",
     "image/mpo": ".jpg",  # a JPEG carrying extra frames
+    SVG_MIME: ".svg",
 }
 
 
@@ -980,10 +994,13 @@ class ImageStore:
         model_id: str | None = None,
         parent_ids: list[str] | None = None,
         owner: str = LOCAL_OWNER,
+        size: tuple[int, int] | None = None,
     ) -> ImageRecord:
-        """Write new image bytes under ``YYYY-MM-DD/`` atomically, then insert the row."""
+        """Write new image bytes under ``YYYY-MM-DD/`` atomically, then insert the row.
+
+        ``size`` is recorded when Pillow cannot read the bytes (an SVG)."""
         probe_mime = mime_type
-        width = height = None
+        width, height = size or (None, None)
         try:
             with PILImage.open(io.BytesIO(data)) as im:
                 width, height = im.size
@@ -1032,20 +1049,28 @@ class ImageStore:
         parent_ids: list[str] | None = None,
         created_at: datetime | None = None,
         owner: str = LOCAL_OWNER,
+        mime_type: str | None = None,
+        size: tuple[int, int] | None = None,
     ) -> ImageRecord:
         """Give an existing file inside the root a handle without moving or copying it.
 
         Raises ``PathEscapeError`` if the file's real path (symlinks followed) is
         outside the storage root: every key is root-relative (design 4.3).
+        ``mime_type`` (with ``size``, if known) vouches for a file Pillow cannot read.
         """
         real = Path(path).expanduser().resolve()
         key = self.blobs.key_for(real)
         if not real.is_file():
             raise FileNotFoundError(str(path))
-        probe = _probe_image(real)
-        if probe is None:
-            raise ValueError(f"not a readable image: {path}")
-        mime, width, height = probe
+        width: int | None
+        height: int | None
+        if mime_type is not None:
+            mime, (width, height) = mime_type, size or (None, None)
+        else:
+            probe = _probe_image(real)
+            if probe is None:
+                raise ValueError(f"not a readable image: {path}")
+            mime, width, height = probe
         created = created_at or self.clock()
         rec = ImageRecord(
             image_id=new_image_id(),
@@ -1097,7 +1122,10 @@ class ImageStore:
             return None
 
     def read_thumbnail(self, image_id: str) -> bytes | None:
-        """512px JPEG thumbnail, created on first use under ``.nanobanana/thumbs/``."""
+        """512px JPEG thumbnail, created on first use under ``.nanobanana/thumbs/``.
+
+        An SVG's is made from its PNG preview, the image named by ``params["preview_id"]``.
+        """
         rec = self.get(image_id)
         if rec is None:
             return None
@@ -1106,7 +1134,10 @@ class ImageStore:
                 return self.blobs.read_thumb(rec.thumb_key)
             except (OSError, PathEscapeError) as e:
                 logger.info("Regenerating thumbnail for %s: %s", image_id, e)
-        original = self.read_image(image_id)
+        source_id = image_id
+        if rec.mime_type == SVG_MIME:
+            source_id = str((rec.params or {}).get("preview_id") or "")
+        original = self.read_image(source_id)
         if original is None:
             return None
         try:

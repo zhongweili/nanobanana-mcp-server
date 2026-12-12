@@ -35,7 +35,7 @@ from PIL import Image as PILImage
 
 from .core.exceptions import ToolCallError
 from .engine import InputImage
-from .store import IMAGE_ID_PREFIX
+from .store import IMAGE_ID_PREFIX, SVG_MIME, is_svg
 from .utils.validation_utils import IMAGE_EXTENSIONS, _system_dir_roots
 
 if TYPE_CHECKING:
@@ -187,6 +187,16 @@ def classify(source: str) -> str:
     return "unknown"
 
 
+def _svg_source(label: str, preview_id: str | None = None, **details: Any) -> ToolCallError:
+    """No tool takes an SVG: Gemini reads raster images only."""
+    use = (f"Use {preview_id}, its PNG preview, instead." if preview_id
+           else "Export it as a PNG first, or use the PNG preview layer_image returned with it.")
+    if preview_id:
+        details["preview_id"] = preview_id
+    return ToolCallError("invalid_argument", f"{label} is an SVG; sources must be PNG, JPEG, WebP "
+                         f"or GIF. {use}", details=details)
+
+
 # --- image checks ---------------------------------------------------------------------
 
 
@@ -215,6 +225,8 @@ def check_image_bytes(data: bytes, policy: SourcePolicy, label: str) -> str:
         raise _fail("input_too_large", f"{label} has too many pixels; the limit is "
                     f"{policy.max_pixels} pixels.", max_pixels=policy.max_pixels) from None
     except Exception:
+        if is_svg(data):
+            raise _svg_source(label) from None
         raise _fail("invalid_argument", f"{label} is not a readable image.") from None
     mime = _FORMATS.get(fmt)
     if mime is None:
@@ -245,6 +257,8 @@ def _read_local(source: str, policy: SourcePolicy) -> tuple[bytes, Path]:
             source=source,
         )
     allowed = ", ".join(sorted(IMAGE_EXTENSIONS))
+    if Path(expanded).suffix.lower() == ".svg":
+        raise _svg_source("The file", source=source)
     if (Path(expanded).suffix.lower() not in IMAGE_EXTENSIONS
             or real.suffix.lower() not in IMAGE_EXTENSIONS):
         raise _fail("invalid_argument", f"Not an image file name ({allowed}).", source=source)
@@ -526,6 +540,11 @@ class SourceResolver:
                             "another handle.", image_id=image_id, expired_at=raw.expires_at)
             raise _fail("image_not_found", f"{label}: no image with handle {image_id}.",
                         image_id=image_id)
+        if rec.mime_type == SVG_MIME:
+            preview_id = str((rec.params or {}).get("preview_id") or "")
+            live = store is not None and store.get(preview_id) is not None
+            raise _svg_source(f"{label}: {image_id}", preview_id if live else None,
+                              image_id=image_id)
         _check_limits(label, self.policy, size_bytes=rec.size_bytes,
                       pixels=(rec.width, rec.height) if rec.width and rec.height else None)
         found = store.read_image(image_id) if store is not None else None

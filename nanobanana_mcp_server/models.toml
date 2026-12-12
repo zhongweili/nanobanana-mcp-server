@@ -39,10 +39,11 @@
 #   https://docs.cloud.google.com/gemini/platform/models/capabilities/transparent-images
 #   https://docs.cloud.google.com/gemini/platform/models/capabilities/mask-edit-images
 #   https://docs.cloud.google.com/gemini/platform/models/capabilities/upscale-images
+#   https://docs.cloud.google.com/gemini/platform/models/capabilities/svg-layering
 #   https://aistudio.google.com/docs/image-generation?generate-content=true
 # Prices are USD per output image, Gemini Developer API paid tier, not batch.
 # `token_price_usd` (optional: input, text and image output, per million tokens) is what
-# upscale_image books after a call, from the token counts Gemini returns; without it the
+# upscale_image and layer_image book after a call, from the token counts Gemini returns; without it the
 # estimate stands. If you override one of the two price tables, override both.
 # The "-preview" IDs are no longer listed there; they stay as fallbacks for
 # endpoints or projects that still serve only the preview names.

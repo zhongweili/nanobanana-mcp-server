@@ -1056,12 +1056,459 @@
         }
       },
       "annotations": {
+        "destructiveHint": false,
+        "idempotentHint": false,
+        "openWorldHint": true,
+        "readOnlyHint": false,
+        "title": "Make a layered SVG or split an image into layers"
+      },
+      "description": "Make a picture as separate layers. format='svg' returns one layered SVG with live, editable text and embedded images, drawn from prompt or converted from image, plus a flattened PNG preview. format='png' splits image into a background with the subjects removed and one transparent PNG per subject, listed back to front. The order is all that is guaranteed for PNG layers: their number varies and a layer can be moved or resized against the original, so check alpha_box and look at the result before stacking them. The original image is never modified. Always uses Nano Banana 3 (tier nb3), takes half a minute to several minutes, and costs several images. The SVG is never inlined: read it from its resource link or its local file. Showing it fetches its fonts from Google Fonts. Other tools do not accept the SVG as a source; give them the PNG preview. Every result image gets an image_id handle that later calls accept as a source; handles stay valid until the image is deleted or the retention period set by NANOBANANA_RETENTION_DAYS ends (no expiry by default).",
+      "inputSchema": {
+        "additionalProperties": false,
+        "properties": {
+          "approved_cost_usd": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Spend (USD) the user already approved for this call. Only needed when a call returned confirmation_required (the client cannot show a confirmation): ask the user, then retry with at least the estimated amount. It never lifts the daily or monthly spending limits."
+          },
+          "aspect_ratio": {
+            "anyOf": [
+              {
+                "enum": [
+                  "1:1",
+                  "2:3",
+                  "3:2",
+                  "3:4",
+                  "4:3",
+                  "4:5",
+                  "5:4",
+                  "9:16",
+                  "16:9",
+                  "21:9",
+                  "4:1",
+                  "1:4",
+                  "8:1",
+                  "1:8"
+                ],
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Aspect ratio of the SVG; only with format='svg'."
+          },
+          "format": {
+            "description": "'svg': one layered SVG with editable text, for posters, banners and infographics. 'png': the picture split into raster layers, for photos and scenes.",
+            "enum": [
+              "svg",
+              "png"
+            ],
+            "type": "string"
+          },
+          "image": {
+            "anyOf": [
+              {
+                "minLength": 1,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "The image to split ('png', required) or to convert ('svg', optional; not a GIF): an image_id handle (img_…) from an earlier result, an absolute or ~ file path inside the allowed directories, or an https:// URL when the server enables them. Files and URLs are imported on first use and get an image_id."
+          },
+          "output_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Also save copies of all files in this local directory (an existing one, or a value ending with '/'), under generated names. A file name is an error. Must be inside the allowed directories; existing files are never overwritten."
+          },
+          "preview": {
+            "default": "thumbnail",
+            "description": "What to inline per image: 'thumbnail' (512px JPEG), 'full' (the original; falls back to thumbnails above the size limit) or 'none'.",
+            "enum": [
+              "thumbnail",
+              "full",
+              "none"
+            ],
+            "type": "string"
+          },
+          "prompt": {
+            "anyOf": [
+              {
+                "maxLength": 8192,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "For 'svg': what to draw, with every text to show in quotes; with image, what to keep or change. For 'png': the foreground subjects to separate, such as 'the cup, the apple and the book'; naming them is recommended."
+          },
+          "resolution": {
+            "default": "1k",
+            "description": "Resolution of each raster layer. '2k' is sharper and Google recommends it for aligned PNG layers; it costs half as much again. Text and shapes in an SVG scale to any size.",
+            "enum": [
+              "1k",
+              "2k"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "format"
+        ],
+        "type": "object"
+      },
+      "name": "layer_image",
+      "outputSchema": {
+        "properties": {
+          "cost": {
+            "properties": {
+              "budget_remaining_usd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "confirmed": {
+                "type": "boolean"
+              },
+              "estimated_usd": {
+                "type": [
+                  "number",
+                  "null"
+                ]
+              },
+              "note": {
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "images": {
+            "items": {
+              "properties": {
+                "alpha_box": {
+                  "properties": {
+                    "height": {
+                      "type": "integer"
+                    },
+                    "width": {
+                      "type": "integer"
+                    },
+                    "x": {
+                      "type": "integer"
+                    },
+                    "y": {
+                      "type": "integer"
+                    }
+                  },
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "created_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "download_url": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expires_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "height": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "image_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "kind": {
+                  "enum": [
+                    "generated",
+                    "edited",
+                    "imported"
+                  ],
+                  "type": "string"
+                },
+                "layer": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "mime_type": {
+                  "type": "string"
+                },
+                "output_file": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "parent_ids": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "path": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "role": {
+                  "enum": [
+                    "svg",
+                    "preview",
+                    "layer"
+                  ],
+                  "type": "string"
+                },
+                "size_bytes": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                },
+                "uri": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "width": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "alpha_box",
+                "created_at",
+                "download_url",
+                "expires_at",
+                "height",
+                "image_id",
+                "kind",
+                "layer",
+                "mime_type",
+                "output_file",
+                "parent_ids",
+                "path",
+                "role",
+                "size_bytes",
+                "uri",
+                "width"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "inputs": {
+            "items": {
+              "properties": {
+                "image_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "imported": {
+                  "type": "boolean"
+                },
+                "source": {
+                  "type": "string"
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "model": {
+            "properties": {
+              "fallback_from": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "model_id": {
+                "type": "string"
+              },
+              "requested_tier": {
+                "type": "string"
+              },
+              "tier": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "tier",
+              "model_id",
+              "requested_tier",
+              "fallback_from"
+            ],
+            "type": "object"
+          },
+          "request": {
+            "properties": {
+              "aspect_ratio": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "background": {
+                "type": "string"
+              },
+              "custom_size": {
+                "type": "string"
+              },
+              "format": {
+                "type": "string"
+              },
+              "grounding": {
+                "type": "boolean"
+              },
+              "image_search": {
+                "type": "boolean"
+              },
+              "mask": {
+                "type": "boolean"
+              },
+              "n_requested": {
+                "type": "integer"
+              },
+              "n_returned": {
+                "type": "integer"
+              },
+              "resolution": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "thinking_level": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "search": {
+            "items": {
+              "properties": {
+                "image_ids": {
+                  "items": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "type": "array"
+                },
+                "queries": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "sources": {
+                  "items": {
+                    "properties": {
+                      "title": {
+                        "type": "string"
+                      },
+                      "url": {
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
+                  },
+                  "type": "array"
+                },
+                "suggestions_html": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "type": "object"
+            },
+            "type": "array"
+          },
+          "warnings": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "images",
+          "model",
+          "request",
+          "cost",
+          "inputs",
+          "warnings"
+        ],
+        "type": "object"
+      },
+      "title": "Make a layered SVG or split an image into layers"
+    },
+    {
+      "_meta": {
+        "fastmcp": {
+          "tags": []
+        }
+      },
+      "annotations": {
         "idempotentHint": true,
         "openWorldHint": false,
         "readOnlyHint": true,
         "title": "List stored images"
       },
-      "description": "List the image_id handles this server keeps, newest first, with the total count and bytes stored. Each entry has its kind (generated, edited, imported) and its local file; pass a handle to edit_image or reference_images, or to delete_images. Use next_cursor to page.",
+      "description": "List the image_id handles this server keeps, newest first, with the total count and bytes stored. Each entry has its kind (generated, edited, imported) and its local file; pass a handle to edit_image or reference_images, or to delete_images. An entry whose mime_type is image/svg+xml (from layer_image) can be read or deleted but is not accepted as a source image. Use next_cursor to page.",
       "inputSchema": {
         "additionalProperties": false,
         "properties": {

@@ -1,4 +1,4 @@
-"""Shared pieces of ``generate_image``, ``edit_image`` and ``upscale_image`` (design 3.3, 3.4, 3.7, 3.8).
+"""Shared pieces of the tools that make images (design 3.3, 3.4, 3.7, 3.8).
 
 * ``check_combination``: tier capabilities come from the model registry (T5),
   never from hard-coded tier names; a mismatch is ``unsupported_combination``
@@ -30,7 +30,7 @@ from ..core.exceptions import (
     ToolCallError,
     ValidationError,
 )
-from ..store import PathEscapeError, make_thumbnail
+from ..store import SVG_MIME, PathEscapeError, make_thumbnail
 
 if TYPE_CHECKING:
     from collections.abc import Mapping, Sequence
@@ -343,6 +343,10 @@ def output_schema(local: bool) -> dict[str, Any]:
 # --- result ------------------------------------------------------------------------------------
 
 
+def _mime(meta: dict[str, Any]) -> str:
+    return str(meta.get("mime_type") or meta.get("result_mime_type") or "image/png")
+
+
 def _image_object(services: AppServices, meta: dict[str, Any], local: bool) -> dict[str, Any]:
     store = services.store
     image_id = meta.get("image_id")
@@ -356,7 +360,7 @@ def _image_object(services: AppServices, meta: dict[str, Any], local: bool) -> d
     if obj is None:
         obj = {
             "image_id": image_id, "uri": meta.get("uri"),
-            "mime_type": meta.get("mime_type") or meta.get("result_mime_type") or "image/png",
+            "mime_type": _mime(meta),
             "width": meta.get("width"), "height": meta.get("height"),
             "size_bytes": meta.get("size_bytes"),
             "kind": "edited" if meta.get("type") == "edit" else "generated",
@@ -368,6 +372,7 @@ def _image_object(services: AppServices, meta: dict[str, Any], local: bool) -> d
         obj["output_file"] = meta.get("full_path") if meta.get("output_path_used") else None
     else:
         obj.pop("path", None)
+    obj.update(meta.get("result_fields") or {})  # layer_image only
     return obj
 
 
@@ -380,9 +385,8 @@ def _original_bytes(services: AppServices, meta: dict[str, Any]) -> tuple[bytes,
     path = meta.get("full_path")
     if not path:
         return None
-    mime = meta.get("mime_type") or meta.get("result_mime_type") or "image/png"
     try:
-        return Path(path).read_bytes(), mime
+        return Path(path).read_bytes(), _mime(meta)
     except (OSError, TypeError):
         return None
 
@@ -405,6 +409,8 @@ def _thumbnail(services: AppServices, meta: dict[str, Any]) -> bytes | None:
 
 def _preview_blocks(services: AppServices, metas: list[dict[str, Any]], preview: str,
                     local: bool, warnings: list[str]) -> list[ImageContent]:
+    # An SVG is megabytes of text no client shows inline; its PNG preview is next to it.
+    metas = [m for m in metas if _mime(m) != SVG_MIME]
     if preview == "none":
         return []
     if preview == "full" and any((m.get("width") or 0) * (m.get("height") or 0)
@@ -462,6 +468,18 @@ def _search_lines(entries: list[dict[str, Any]]) -> list[str]:
     return lines
 
 
+def _layer_text(obj: dict[str, Any]) -> str:
+    """What one file of a ``layer_image`` result is, for its line of the summary."""
+    if obj["role"] == "svg":
+        return " layered SVG"
+    if obj["role"] == "preview":
+        return " flattened PNG preview"
+    box = obj["alpha_box"]
+    where = (f"visible {box['width']}x{box['height']} at {box['x']},{box['y']}" if box
+             else "fully transparent")
+    return f" layer {obj['layer']}{' (back)' if obj['layer'] == 0 else ''}, {where}"
+
+
 def build_result(
     services: AppServices,
     result: EngineResult,
@@ -499,6 +517,8 @@ def build_result(
     for obj in images:
         size = f"{obj.get('width')}x{obj.get('height')}"
         line = f"{obj.get('image_id') or '(no handle)'} {size}"
+        if obj.get("role"):
+            line += _layer_text(obj)
         if not resource_links and obj.get("uri"):
             line += f" {obj['uri']}"
         if local and obj.get("path"):

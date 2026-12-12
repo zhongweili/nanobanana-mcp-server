@@ -1,4 +1,4 @@
-"""MCP Tasks for long ``generate_image`` / ``edit_image`` / ``upscale_image`` calls (design 5.1, 5.4).
+"""MCP Tasks for long calls of the tools that make images (``TASK_TOOLS``; design 5.1, 5.4).
 
 A call runs as a task (``io.modelcontextprotocol/tasks``, served by the optional
 ``fastmcp-tasks`` package: ``pip install 'nanobanana-mcp-server[tasks]'``) only
@@ -10,7 +10,8 @@ when all three hold:
 2. ``NANOBANANA_TASKS`` is ``auto`` (the default) and the extra is installed;
 3. the call is predicted to be slow (``is_slow_call``): ``n > 1``, a 2K, 4K or 8K
    resolution (or a ``custom_size`` billed as 2K), the Pro tier (also when ``auto`` resolves to it), or
-   ``thinking_level`` ``high``. ``upscale_image`` always counts as slow (2K or more).
+   ``thinking_level`` ``high``. ``upscale_image`` (2K or more) and ``layer_image`` (half a
+   minute or more) always count as slow.
 
 A task can only ask for the spend confirmation through ``input_required``,
 which the client answers with an elicitation. A client that declared Tasks but
@@ -60,8 +61,8 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-TASK_TOOLS: Final = ("generate_image", "edit_image", "upscale_image")
-ALWAYS_SLOW_TOOLS: Final = frozenset({"upscale_image"})
+TASK_TOOLS: Final = ("generate_image", "edit_image", "layer_image", "upscale_image")
+ALWAYS_SLOW_TOOLS: Final = frozenset({"layer_image", "upscale_image"})
 # Design 5.1: the framework's 5 s default is slow for generations of tens of seconds.
 POLL_INTERVAL: Final = timedelta(seconds=2)
 SLOW_RESOLUTIONS: Final = frozenset({"2k", "4k", "8k"})

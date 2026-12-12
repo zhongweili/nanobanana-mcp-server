@@ -127,8 +127,8 @@ async def test_remote_profile_ignores_compat() -> None:
     server = NanoBananaMCP(ServerConfig(profile="remote", compat="0.4")).server
     async with Client(server) as client:
         names = [t.name for t in await client.list_tools()]
-    assert names == ["delete_images", "edit_image", "generate_image", "list_images",
-                     "list_models", "upscale_image"]
+    assert names == ["delete_images", "edit_image", "generate_image", "layer_image",
+                     "list_images", "list_models", "upscale_image"]
 
 
 # --- generate_image with the old parameter names -------------------------------------------

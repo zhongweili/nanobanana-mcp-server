@@ -26,7 +26,7 @@ pytestmark = [pytest.mark.integration, pytest.mark.asyncio]
 
 REQUESTED_PROFILE = os.environ.get("NANOBANANA_PROFILE")
 MODERN = "2026-07-28"
-IMAGE_TOOLS = ("edit_image", "generate_image", "upscale_image")
+IMAGE_TOOLS = ("edit_image", "generate_image", "layer_image", "upscale_image")
 
 
 @pytest.fixture
@@ -81,7 +81,8 @@ async def test_remote_results_carry_no_server_path(
                                                          "instruction": "bluer"})
             source = store.store_bytes(png_bytes((64, 64)), kind="generated").image_id
             upscaled = await client.call_tool("upscale_image", {"image": source})
-        for result in (gen, edit, upscaled):
+            layers = await client.call_tool("layer_image", {"format": "png", "image": source})
+        for result in (gen, edit, upscaled, layers):
             dumped = json.dumps(result.structured_content) + result.content[0].text
             assert str(tmp_path) not in dumped
             assert "path" not in result.structured_content["images"][0]
