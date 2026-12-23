@@ -274,16 +274,16 @@ async def test_cancelled_call_stays_booked(tmp_path: Path, store: ImageStore) ->
     async def hang() -> Any:
         await asyncio.sleep(3600)
 
-    _, services, _ = guarded(tmp_path, store, policy(DAY10), FakeModels(default=hang))
+    _, services, models = guarded(tmp_path, store, policy(DAY10), FakeModels(default=hang))
     task = asyncio.ensure_future(run_generate(
         ctx_for(services), local=True, prompt="x", n=1, model_tier="nb2", resolution="1k",
         aspect_ratio=None, reference_images=[], negative_prompt=None, thinking_level=None,
         enable_grounding=False, preview="none", approved_cost_usd=None))
     for _ in range(100):
         await asyncio.sleep(0.01)
-        if total(store) > 0:
+        if models.calls:  # booked is not enough: a call cancelled before it goes out is refunded
             break
-    assert total(store) == pytest.approx(0.067)  # reserved before Gemini was called
+    assert models.calls and total(store) == pytest.approx(0.067)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
