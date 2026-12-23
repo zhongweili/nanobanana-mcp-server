@@ -52,6 +52,12 @@ def resolver(store: ImageStore | None, allowed: Path, **policy: Any) -> SourceRe
     return SourceResolver(store, SourcePolicy(allowed_dirs=(str(allowed),), **policy))
 
 
+def set_home(monkeypatch: pytest.MonkeyPatch, home: Path) -> None:
+    """``~`` is ``HOME`` on POSIX and ``USERPROFILE`` on Windows."""
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+
+
 def code_of(exc_info: pytest.ExceptionInfo[ToolCallError]) -> str:
     return exc_info.value.code
 
@@ -130,7 +136,7 @@ def test_absolute_path_is_imported_once_then_reused(store: ImageStore, allowed: 
 def test_tilde_path_is_expanded(tmp_path: Path, store: ImageStore, monkeypatch) -> None:
     home = tmp_path / "home"
     write_png(home / "pics" / "a.jpg".replace(".jpg", ".png"))
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, home)
     r = SourceResolver(store, SourcePolicy(allowed_dirs=(str(home),)))
     assert r.resolve("~/pics/a.png").imported is True
 
@@ -138,7 +144,7 @@ def test_tilde_path_is_expanded(tmp_path: Path, store: ImageStore, monkeypatch) 
 def test_dot_directory_under_home_is_not_allowed(tmp_path: Path, store, monkeypatch) -> None:
     home = tmp_path / "home"
     write_png(home / ".ssh" / "key.png")
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, home)
     r = SourceResolver(store, SourcePolicy(allowed_dirs=(str(home),)))
     with pytest.raises(ToolCallError) as e:
         r.resolve("~/.ssh/key.png")
@@ -204,6 +210,7 @@ def test_path_outside_the_allowed_dirs_is_rejected_without_revealing_existence(
     assert e1.value.message == e2.value.message
 
 
+@pytest.mark.skipif(os.name == "nt", reason="these are POSIX system directories")
 @pytest.mark.parametrize("path", ["/etc/hosts.png", "/private/etc/x.png", "/ETC/x.png"])
 def test_system_directories_are_never_allowed(store, path: str) -> None:
     r = SourceResolver(store, SourcePolicy(allowed_dirs=("/",)))
@@ -506,7 +513,7 @@ def test_default_resolver_uses_getaddrinfo(monkeypatch) -> None:
 
 
 def test_policy_defaults_from_config(tmp_path: Path, monkeypatch) -> None:
-    monkeypatch.setenv("HOME", str(tmp_path / "h"))
+    set_home(monkeypatch, tmp_path / "h")
     monkeypatch.chdir(tmp_path)
     policy = SourcePolicy.from_config(ServerConfig(image_output_dir=str(tmp_path / "out")))
     assert policy.local and not policy.allow_https
@@ -614,7 +621,7 @@ def test_output_path_rejects_relative_and_dotdot_even_inside_cwd(
 def test_output_path_accepts_absolute_and_tilde_inside_allowed(
     tmp_path: Path, allowed: Path, monkeypatch
 ) -> None:
-    monkeypatch.setenv("HOME", str(allowed))
+    set_home(monkeypatch, allowed)
     monkeypatch.chdir(allowed)
     policy = SourcePolicy(allowed_dirs=(str(allowed),))
     policy.check_output_path(str(allowed / "out.png"))
@@ -778,7 +785,7 @@ def test_home_dot_directories_stay_excluded_when_home_is_spelled_in_another_case
 ) -> None:
     home = tmp_path / "Home"
     home.mkdir()
-    monkeypatch.setenv("HOME", str(home))
+    set_home(monkeypatch, home)
     policy = SourcePolicy(allowed_dirs=(str(tmp_path / "HOME"),))
     root = policy._roots[0]
     assert not policy.is_allowed(root / ".ssh" / "key.png")
