@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.7.1] - 2026-12-22
+
 ### Fixed
 - **Windows drive paths (`C:\...`, `C:/...`) work as image sources again.** They were classified as relative and refused with `source_not_allowed`; only `~` paths and `image_id` handles worked.
 
@@ -246,6 +248,7 @@ Never published to PyPI; its changes ship in 0.6.0.
 - Comprehensive test coverage
 - MIT License
 
+[0.7.1]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.7.0...v0.7.1
 [0.7.0]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.6.0...v0.7.0
 [0.6.0]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.7...v0.6.0
 [0.4.8]: https://github.com/zhongweili/nanobanana-mcp-server/compare/v0.4.7...v0.4.8

@@ -4,7 +4,7 @@ Nano Banana MCP Server - image generation and editing with Google's Gemini image
 A Model Context Protocol server built with FastMCP.
 """
 
-__version__ = "0.7.0"
+__version__ = "0.7.1"
 __author__ = "Nano Banana Team"
 __email__ = "team@nanobanana.dev"
 __description__ = (
