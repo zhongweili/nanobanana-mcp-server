@@ -333,6 +333,8 @@ def test_empty_or_unrecognised_source_is_invalid_argument(store, allowed, source
 @pytest.mark.parametrize(("source", "kind"), [
     ("img_X", "handle"), ("HTTPS://a/b.png", "https"), ("/a.png", "path"), ("~/a", "path"),
     ("a/b", "relative"), ("x.webp", "relative"), ("s3://b/k", "url"), ("cat", "unknown"),
+    (r"C:\Users\me\a.png", "path"), ("c:/Users/me/a.png", "path"),
+    ("C:a.png", "relative"), (r"sub\a.png", "relative"),
 ])
 def test_classify(source: str, kind: str) -> None:
     assert classify(source) == kind
