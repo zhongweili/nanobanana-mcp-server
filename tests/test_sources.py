@@ -242,7 +242,8 @@ def test_directory_named_like_an_image_is_rejected(store, allowed: Path) -> None
     (allowed / "dir.png").mkdir()
     with pytest.raises(ToolCallError) as e:
         resolver(store, allowed).resolve(str(allowed / "dir.png"))
-    assert code_of(e) == "invalid_argument"
+    # Windows refuses to open a directory at all, so the refusal comes one step earlier.
+    assert code_of(e) == ("source_not_allowed" if os.name == "nt" else "invalid_argument")
 
 
 def test_file_over_the_size_limit_is_input_too_large(store, allowed: Path) -> None:
