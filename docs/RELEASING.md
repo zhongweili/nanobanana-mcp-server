@@ -1,7 +1,20 @@
 # Releasing
 
-How a version of `nanobanana-mcp-server` goes to PyPI. Publishing, tagging and
-pushing are done by the maintainer by hand; nothing here runs in CI.
+How a version of `nanobanana-mcp-server` goes to PyPI. Merging to `master` only runs
+the tests (`.github/workflows/ci.yml`). Pushing a `v<version>` tag publishes that version
+(`.github/workflows/release.yml`), once the checks pass and the maintainer approves the
+run on GitHub.
+
+## One-time setup
+
+Do these in this order, before the first tag. If the `pypi` environment does not exist
+yet, GitHub creates it without any approval rule.
+
+1. GitHub, Settings > Environments: create `pypi`, add the maintainer under *Required
+   reviewers*, leave *Prevent self-review* off, and allow only `v*` tags to deploy to it.
+2. PyPI, the project's Publishing page: add a GitHub trusted publisher with owner
+   `zhongweili`, repository `nanobanana-mcp-server`, workflow `release.yml` and
+   environment `pypi`. No API token is stored anywhere.
 
 ## 1. Version and notes
 
@@ -19,6 +32,9 @@ a note at the top of `README.md` and a migration guide under `docs/`.
 
 ## 2. Checks
 
+CI runs the tests below on every pull request and again on the tag; `ruff` is not in CI
+yet, because files nobody has touched still have old findings.
+
 ```bash
 uv sync --extra test
 uv run pytest                                   # whole suite, no Gemini calls
@@ -35,6 +51,10 @@ A change to any tool's schema or description shows up as a diff of
 
 ## 3. Build and smoke test
 
+The release workflow repeats this on the tagged commit. Running it first, with a real
+client, catches problems while the version number can still be reused: PyPI never accepts
+the same version twice.
+
 ```bash
 rm -rf dist && uv build
 uvx --no-cache --from dist/*.whl nanobanana-mcp-server --help
@@ -49,26 +69,27 @@ with the same version, even `--refresh` or `--reinstall` keeps running the earli
 Optionally run the wheel in a real client before uploading: point the client's
 command at `uvx --from /absolute/path/to/dist/<wheel>.whl nanobanana-mcp-server`.
 
-## 4. Upload
+## 4. Tag and approve
 
-Credentials come from `~/.pypirc` (API tokens for `pypi` and, optionally,
-`testpypi`) or from `TWINE_USERNAME=__token__` and `TWINE_PASSWORD`. Never commit
-them.
+With the version bump merged to `master`:
 
 ```bash
-uv run python scripts/upload.py          # interactive: TestPyPI or PyPI, runs twine check
-# or directly:
-uv run --with twine twine upload --repository testpypi dist/*
-uv run --with twine twine upload dist/*
+git checkout master && git pull
+git tag -a v<version> -m "v<version>"
+git push origin v<version>
 ```
 
-Check the TestPyPI upload with
-`uvx --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ nanobanana-mcp-server@<version> --help`.
+The workflow stops if the tag does not match `pyproject.toml` or the commit is not on
+`master`. When the checks and the build are green, approve the waiting `pypi` deployment
+on the run's page; the upload follows.
+
+Uploading by hand still works if GitHub Actions is down: `uv run python scripts/upload.py`,
+with an API token in `~/.pypirc` or in `TWINE_USERNAME=__token__` and `TWINE_PASSWORD`.
+Never commit them.
 
 ## 5. After the upload
 
 - `uvx nanobanana-mcp-server@<version> --version` from a clean cache.
-- Tag the release commit `v<version>` and push the tag.
 - If the MCP Registry entry should change, publish `server.json` with the
   registry's publisher tool.
 - Create the GitHub release from the CHANGELOG section.
