@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **Windows drive paths (`C:\...`, `C:/...`) work as image sources again.** They were classified as relative and refused with `source_not_allowed`; only `~` paths and `image_id` handles worked.
+
 ## [0.7.0] - 2026-12-12
 
 **The full Nano Banana 3 feature set**: transparent backgrounds, exact pixel sizes, 14 input images, masked edits, upscaling to 8K, layered SVG and PNG layers, and Google Image Search. The existing tools keep their names and defaults, and the default tier stays `nb2`. Two changes can surprise you: failed calls that Google may have charged for now count against the limits, and `google-genai` 3.x is required.

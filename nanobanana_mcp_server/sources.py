@@ -23,6 +23,7 @@ import ipaddress
 import logging
 import os
 from pathlib import Path
+import re
 import socket
 import ssl
 import stat
@@ -173,6 +174,9 @@ class SourcePolicy:
 
 # --- classification ------------------------------------------------------------------
 
+# ``C:\x.png`` or ``C:/x.png``. ``C:x.png`` is relative to the drive's current directory.
+_WINDOWS_DRIVE_PATH: Final = re.compile(r"[A-Za-z]:[\\/]")
+
 
 def classify(source: str) -> str:
     """``handle`` | ``https`` | ``path`` | ``relative`` | ``url`` | ``unknown``."""
@@ -184,7 +188,7 @@ def classify(source: str) -> str:
         return "https"
     if "://" in s or lower.startswith(("data:", "file:")):
         return "url"
-    if s.startswith(("/", "~")):
+    if s.startswith(("/", "~")) or _WINDOWS_DRIVE_PATH.match(s):
         return "path"
     if "/" in s or "\\" in s or s.startswith(".") or Path(lower).suffix in IMAGE_EXTENSIONS:
         return "relative"
